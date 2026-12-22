@@ -144,6 +144,7 @@ public sealed class AppProfile
     public byte? LightbarG { get; set; }
     public byte? LightbarB { get; set; }
     public bool? YieldToGameLightbar { get; set; }
+    public bool? YieldToGamePlayerLeds { get; set; }
     public TriggerEffectPreset? LeftTriggerPreset { get; set; }
     public TriggerEffectPreset? RightTriggerPreset { get; set; }
     public bool? YieldToGameTriggers { get; set; }
@@ -185,6 +186,7 @@ public sealed class NovaSettings
     public double RainbowSpeedHz { get; set; } = 0.18; // 0.05..1.0
     public PlayerLedMode PlayerLedMode { get; set; } = PlayerLedMode.BatteryBar;
     public bool YieldToGameLightbar { get; set; } = true;
+    public bool YieldToGamePlayerLeds { get; set; } = false;
 
     // Adaptive Trigger Studio
     public bool YieldToGameTriggers { get; set; } = true;

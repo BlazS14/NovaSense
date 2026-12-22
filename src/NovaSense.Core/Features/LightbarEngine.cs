@@ -21,7 +21,8 @@ public sealed class LightbarEngine
     ];
 
     private readonly object _lock = new();
-    private long _lastGameLightTicks;
+    private long _lastGameColorTicks;
+    private long _lastGamePlayerTicks;
     private byte _gameR;
     private byte _gameG;
     private byte _gameB;
@@ -48,6 +49,7 @@ public sealed class LightbarEngine
         if (!hasColor && !hasPlayer)
             return;
 
+        long now = Environment.TickCount64;
         lock (_lock)
         {
             if (hasColor)
@@ -56,15 +58,15 @@ public sealed class LightbarEngine
                 _gameG = usbPayload47[45];
                 _gameB = usbPayload47[46];
                 _gameSetColor = (_gameR | _gameG | _gameB) != 0;
+                if (_gameSetColor)
+                    _lastGameColorTicks = now;
             }
             if (hasPlayer)
             {
-                _gamePlayerLed = usbPayload47[43];
+                _gamePlayerLed = (byte)(usbPayload47[43] & 0x1F);
                 _gameSetPlayer = _gamePlayerLed != 0;
-            }
-            if (_gameSetColor || _gameSetPlayer)
-            {
-                _lastGameLightTicks = Environment.TickCount64;
+                if (_gameSetPlayer)
+                    _lastGamePlayerTicks = now;
             }
         }
     }
@@ -93,19 +95,35 @@ public sealed class LightbarEngine
         double t = elapsedSecondsOverride ?? (DateTime.UtcNow - _epoch).TotalSeconds;
         byte computedLeds = ComputePlayerLeds(settings.PlayerLedMode, batteryPercent, playerSlotIndex);
 
+        byte finalPlayerLeds = computedLeds;
+        bool yieldColor = false;
+        byte gameR = 0, gameG = 0, gameB = 0;
+
         lock (_lock)
         {
-            if (now < _flashUntilTicks)
+            if (!forcePreview && settings.YieldToGamePlayerLeds && _gameSetPlayer && (now - _lastGamePlayerTicks) < 15000)
             {
-                return new LightOutput(_flashR, _flashG, _flashB, computedLeds, true);
+                finalPlayerLeds = _gamePlayerLed;
             }
 
-            // If YieldToGameLightbar is active and a game/mod updated the lightbar recently (and NovaSense isn't in foreground preview), pass it through!
-            if (!forcePreview && settings.YieldToGameLightbar && _gameSetColor && (now - _lastGameLightTicks) < 15000)
+            if (now < _flashUntilTicks)
             {
-                byte pMask = _gameSetPlayer ? _gamePlayerLed : computedLeds;
-                return new LightOutput(_gameR, _gameG, _gameB, pMask, false);
+                return new LightOutput(_flashR, _flashG, _flashB, finalPlayerLeds, true);
             }
+
+            // Independent RGB lightbar yield (does not force-yield the 5-LED segment!)
+            if (!forcePreview && settings.YieldToGameLightbar && _gameSetColor && (now - _lastGameColorTicks) < 15000)
+            {
+                yieldColor = true;
+                gameR = _gameR;
+                gameG = _gameG;
+                gameB = _gameB;
+            }
+        }
+
+        if (yieldColor)
+        {
+            return new LightOutput(gameR, gameG, gameB, finalPlayerLeds, false);
         }
 
         double brightness = Math.Clamp(settings.LightbarBrightness / 100.0, 0.0, 1.0);
@@ -183,7 +201,7 @@ public sealed class LightbarEngine
                 break;
         }
 
-        return new LightOutput(r, g, b, computedLeds, true);
+        return new LightOutput(r, g, b, finalPlayerLeds, true);
     }
 
     public static (byte R, byte G, byte B) GetSlotColor(int playerSlotIndex) =>

@@ -232,10 +232,22 @@ public sealed class ProtocolTests
         game[46] = 200;
         lb.ObserveGameOutputReport(game);
 
-        var yielded = lb.Compute(s, 10, false, 0.5);
-        Assert.False(yielded.OverrideGame);
-        Assert.Equal((byte)255, yielded.R);
-        Assert.Equal((byte)200, yielded.B);
-        Assert.Equal((byte)0x0A, yielded.PlayerLedMask);
+        // Default: YieldToGameLightbar=true, YieldToGamePlayerLeds=false -> game controls RGB, BatteryBar stays on 5 LEDs!
+        var yieldedRgbOnly = lb.Compute(s, 65, false, 0.5);
+        Assert.False(yieldedRgbOnly.OverrideGame);
+        Assert.Equal((byte)255, yieldedRgbOnly.R);
+        Assert.Equal((byte)200, yieldedRgbOnly.B);
+        Assert.Equal((byte)0x1B, yieldedRgbOnly.PlayerLedMask); // 65% BatteryBar preserved!
+
+        // When YieldToGamePlayerLeds=true -> game controls 5-LED segment too
+        s.YieldToGamePlayerLeds = true;
+        var yieldedBoth = lb.Compute(s, 65, false, 0.5);
+        Assert.Equal((byte)0x0A, yieldedBoth.PlayerLedMask);
+
+        // When YieldToGameLightbar=false, YieldToGamePlayerLeds=true -> NovaSense controls RGB, game controls 5-LED segment!
+        s.YieldToGameLightbar = false;
+        var yieldedLedsOnly = lb.Compute(s, 10, false, 0.5);
+        Assert.True(yieldedLedsOnly.OverrideGame);
+        Assert.Equal((byte)0x0A, yieldedLedsOnly.PlayerLedMask);
     }
 }

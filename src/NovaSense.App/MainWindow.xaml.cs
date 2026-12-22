@@ -130,6 +130,7 @@ public partial class MainWindow : Window
             LightModeCombo.SelectedItem = s.LightbarMode;
             PlayerLedCombo.SelectedItem = s.PlayerLedMode;
             YieldToGameCheck.IsChecked = s.YieldToGameLightbar;
+            YieldPlayerLedsCheck.IsChecked = s.YieldToGamePlayerLeds;
             LightCalibCheck.IsChecked = s.LightbarColorCalibration;
             RedSlider.Value = s.LightbarR;
             GreenSlider.Value = s.LightbarG;
@@ -278,9 +279,7 @@ public partial class MainWindow : Window
 
         // Lightbar & 5 Physical Player LED Preview
         LightPreviewBorder.Background = new SolidColorBrush(Color.FromRgb(snap.ActiveLightR, snap.ActiveLightG, snap.ActiveLightB));
-        byte ledMask = snap.IsConnected
-            ? LightbarEngine.ComputePlayerLeds(_bridge.Settings.PlayerLedMode, snap.BatteryPercent, snap.SelectedSlotIndex)
-            : (byte)0;
+        byte ledMask = snap.IsConnected ? snap.ActivePlayerLedMask : (byte)0;
         for (int i = 0; i < 5; i++)
         {
             bool lit = (ledMask & (1 << i)) != 0;
@@ -625,6 +624,7 @@ public partial class MainWindow : Window
         if (LightModeCombo.SelectedItem is LightbarMode lm) s.LightbarMode = lm;
         if (PlayerLedCombo.SelectedItem is PlayerLedMode pm) s.PlayerLedMode = pm;
         s.YieldToGameLightbar = YieldToGameCheck.IsChecked == true;
+        s.YieldToGamePlayerLeds = YieldPlayerLedsCheck.IsChecked == true;
         s.LightbarColorCalibration = LightCalibCheck.IsChecked == true;
         s.Save();
         _bridge.NotifySettingsChanged();
@@ -1117,6 +1117,7 @@ public partial class MainWindow : Window
             LightbarG = s.LightbarG,
             LightbarB = s.LightbarB,
             YieldToGameLightbar = s.YieldToGameLightbar,
+            YieldToGamePlayerLeds = s.YieldToGamePlayerLeds,
             LeftTriggerPreset = s.LeftTriggerPreset,
             RightTriggerPreset = s.RightTriggerPreset,
             YieldToGameTriggers = s.YieldToGameTriggers

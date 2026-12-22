@@ -308,7 +308,8 @@
                                     </StackPanel>
                                 </Grid>
 
-                                <CheckBox x:Name="YieldToGameCheck" Content="Yield Lightbar to Games &amp; Mods (lets games dynamically control LED colors)" Checked="OnLightSettingChanged" Unchecked="OnLightSettingChanged" Margin="0,0,0,6" />
+                                <CheckBox x:Name="YieldToGameCheck" Content="Yield RGB Lightbar to Games &amp; Mods (lets games dynamically control LED colors)" Checked="OnLightSettingChanged" Unchecked="OnLightSettingChanged" Margin="0,0,0,6" />
+                                <CheckBox x:Name="YieldPlayerLedsCheck" Content="Yield 5-LED Player Indicator to Games &amp; Mods (leave OFF to keep Battery Bar visible)" Checked="OnLightSettingChanged" Unchecked="OnLightSettingChanged" Margin="0,0,0,6" />
                                 <CheckBox x:Name="LightCalibCheck" Content="Hardware LED Color Calibration (gamma-corrects DualSense LEDs so Red &amp; Orange look true)" Checked="OnLightSettingChanged" Unchecked="OnLightSettingChanged" Margin="0,0,0,14" />
 
                                 <TextBlock Text="Curated Swatches" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />

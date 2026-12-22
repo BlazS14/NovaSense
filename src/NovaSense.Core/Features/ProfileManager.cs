@@ -71,6 +71,7 @@ public sealed class ProfileManager
         if (matched.LightbarG.HasValue) effective.LightbarG = matched.LightbarG.Value;
         if (matched.LightbarB.HasValue) effective.LightbarB = matched.LightbarB.Value;
         if (matched.YieldToGameLightbar.HasValue) effective.YieldToGameLightbar = matched.YieldToGameLightbar.Value;
+        if (matched.YieldToGamePlayerLeds.HasValue) effective.YieldToGamePlayerLeds = matched.YieldToGamePlayerLeds.Value;
         if (matched.LeftTriggerPreset.HasValue) effective.LeftTriggerPreset = matched.LeftTriggerPreset.Value;
         if (matched.RightTriggerPreset.HasValue) effective.RightTriggerPreset = matched.RightTriggerPreset.Value;
         if (matched.YieldToGameTriggers.HasValue) effective.YieldToGameTriggers = matched.YieldToGameTriggers.Value;

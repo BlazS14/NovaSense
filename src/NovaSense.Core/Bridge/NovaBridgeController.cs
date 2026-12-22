@@ -35,6 +35,7 @@ public sealed record ControllerSlotSnapshot
     public byte ActiveLightR { get; init; }
     public byte ActiveLightG { get; init; }
     public byte ActiveLightB { get; init; }
+    public byte ActivePlayerLedMask { get; init; }
     public float HapticsPeakLeft { get; init; }
     public float HapticsPeakRight { get; init; }
     public float SpeakerPeakLeft { get; init; }
@@ -71,6 +72,7 @@ public sealed record BridgeStatusSnapshot
     public byte ActiveLightR { get; init; }
     public byte ActiveLightG { get; init; }
     public byte ActiveLightB { get; init; }
+    public byte ActivePlayerLedMask { get; init; }
     public string StateLabel { get; init; } = "Searching for Bluetooth DualSense…";
 
     // Multi-controller & diagnostics telemetry
@@ -384,6 +386,7 @@ public sealed class NovaBridgeController : IDisposable
             ActiveLightR = primarySnap?.ActiveLightR ?? 0,
             ActiveLightG = primarySnap?.ActiveLightG ?? 128,
             ActiveLightB = primarySnap?.ActiveLightB ?? 255,
+            ActivePlayerLedMask = primarySnap?.ActivePlayerLedMask ?? 0,
             StateLabel = primarySnap == null
                 ? "Press the PS button to connect your controller over Bluetooth."
                 : primarySnap.IsUsbAttached
@@ -464,6 +467,7 @@ public sealed class NovaBridgeController : IDisposable
         private volatile byte _activeR;
         private volatile byte _activeG = 128;
         private volatile byte _activeB = 255;
+        private volatile byte _activePlayerLedMask;
 
         private DualSenseInputState _latestState = new() { BatteryPercent = 50 };
         private int _initialBatteryPercent = -1;
@@ -628,6 +632,7 @@ public sealed class NovaBridgeController : IDisposable
             _activeR = initialLight.R;
             _activeG = initialLight.G;
             _activeB = initialLight.B;
+            _activePlayerLedMask = initialLight.PlayerLedMask;
             var (initHwR, initHwG, initHwB) = LightbarEngine.CalibrateForHardwareLed(
                 initialLight.R, initialLight.G, initialLight.B, initialLight.OverrideGame && effStart.LightbarColorCalibration);
 
@@ -707,6 +712,7 @@ public sealed class NovaBridgeController : IDisposable
                         _activeR = light.R;
                         _activeG = light.G;
                         _activeB = light.B;
+                        _activePlayerLedMask = light.PlayerLedMask;
                         var (hwR, hwG, hwB) = LightbarEngine.CalibrateForHardwareLed(
                             light.R, light.G, light.B, light.OverrideGame && eff.LightbarColorCalibration);
 
@@ -869,6 +875,7 @@ public sealed class NovaBridgeController : IDisposable
                 ActiveLightR = _activeR,
                 ActiveLightG = _activeG,
                 ActiveLightB = _activeB,
+                ActivePlayerLedMask = _activePlayerLedMask,
                 HapticsPeakLeft = _audio.HapticsPeakLeft,
                 HapticsPeakRight = _audio.HapticsPeakRight,
                 SpeakerPeakLeft = _audio.SpeakerPeakLeft,
