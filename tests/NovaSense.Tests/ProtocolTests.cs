@@ -148,7 +148,7 @@ public sealed class ProtocolTests
         Assert.Equal(0, pkt[3 + 3]);
         Assert.Equal(0x14, pkt[3 + 1] & 0x1C); // 0x04 RGB + 0x10 Player LEDs set, 0x08 reset cleared
         Assert.Equal(0x00, pkt[3 + 42]);       // LED brightness high
-        Assert.Equal(0x07, pkt[3 + 43]);       // Player LEDs
+        Assert.Equal(0x27, pkt[3 + 43]);       // Player LEDs (0x07 | 0x20 instant bit prevents fade-restart flicker)
         Assert.Equal(10, pkt[3 + 44]);         // R
         Assert.Equal(20, pkt[3 + 45]);         // G
         Assert.Equal(30, pkt[3 + 46]);         // B

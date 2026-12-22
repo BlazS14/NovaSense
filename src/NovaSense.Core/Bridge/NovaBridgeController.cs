@@ -477,6 +477,7 @@ public sealed class NovaBridgeController : IDisposable
         private volatile byte _activePlayerLedBrightness;
         private int _lastSentPlayerLedMask = -1;
         private int _lastSentPlayerLedBrightness = -1;
+        private long _lastPlayerLedSyncTicks;
 
         private DualSenseInputState _latestState = new() { BatteryPercent = 50 };
         private int _initialBatteryPercent = -1;
@@ -664,8 +665,10 @@ public sealed class NovaBridgeController : IDisposable
             _activeB = initialLight.B;
             _activePlayerLedMask = initialLight.PlayerLedMask;
             _activePlayerLedBrightness = initialLight.PlayerLedBrightness;
-            _lastSentPlayerLedMask = initialLight.PlayerLedMask;
-            _lastSentPlayerLedBrightness = initialLight.PlayerLedBrightness;
+            // Force a post-unlock re-assertion once the DualSense finishes its ~200ms BT pairing settle!
+            _lastSentPlayerLedMask = -1;
+            _lastSentPlayerLedBrightness = -1;
+            _lastPlayerLedSyncTicks = Environment.TickCount64 - 1600;
             var (initHwR, initHwG, initHwB) = LightbarEngine.CalibrateForHardwareLed(
                 initialLight.R, initialLight.G, initialLight.B, initialLight.OverrideGame && effStart.LightbarColorCalibration);
 
@@ -755,8 +758,15 @@ public sealed class NovaBridgeController : IDisposable
 
                         bool playerLedsChanged = light.PlayerLedMask != _lastSentPlayerLedMask;
                         bool playerBrightChanged = light.PlayerLedBrightness != _lastSentPlayerLedBrightness;
-                        if (playerLedsChanged) _lastSentPlayerLedMask = light.PlayerLedMask;
-                        if (playerBrightChanged) _lastSentPlayerLedBrightness = light.PlayerLedBrightness;
+                        bool playerLedHeartbeat = (now - _lastPlayerLedSyncTicks) >= 2000;
+                        bool sendPlayerLeds = playerLedsChanged || playerBrightChanged || playerLedHeartbeat;
+                        if (sendPlayerLeds)
+                        {
+                            _lastSentPlayerLedMask = light.PlayerLedMask;
+                            _lastPlayerLedSyncTicks = now;
+                        }
+                        if (playerBrightChanged)
+                            _lastSentPlayerLedBrightness = light.PlayerLedBrightness;
 
                         var (hwR, hwG, hwB) = LightbarEngine.CalibrateForHardwareLed(
                             light.R, light.G, light.B, light.OverrideGame && eff.LightbarColorCalibration);
@@ -767,8 +777,9 @@ public sealed class NovaBridgeController : IDisposable
                             applyCustomLights: true,
                             muteLedMode: _shortcuts.GetDesiredMuteLedMode(eff),
                             playerLedBrightness: light.PlayerLedBrightness,
-                            updatePlayerLeds: playerLedsChanged,
-                            updatePlayerLedBrightness: playerBrightChanged);
+                            updatePlayerLeds: sendPlayerLeds,
+                            updatePlayerLedBrightness: playerBrightChanged || playerLedHeartbeat,
+                            instantPlayerLeds: true);
                         _bt.WriteReport(pkt31);
                     }
 
