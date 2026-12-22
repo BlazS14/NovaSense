@@ -36,19 +36,19 @@ public static class DualSenseBtPackets
         pkt[2] = 0x90; // State sub-block tag
         pkt[3] = 0x3F; // Sub-block length (63 bytes)
 
-        // Common DualSense state payload starts at pkt[4] (matches authentic DualSense BT audio/haptics init):
-        // valid_flag0 = 0xFD (bit 0=1, bit 1=0 exits legacy rumble emulation; sets headphone/speaker/mic vol & audio_control)
+        // Common DualSense state payload starts at pkt[4]:
+        // valid_flag0 = 0xBD (bit 0=1, bit 1=0 exits legacy rumble emulation; sets headphone/speaker vol & audio_control; keeps BT mic OFF!)
         // valid_flag1 = 0xF7 (power_save + lightbar + player LEDs + haptics LPF + 0 dB motor power + audio_control2!)
-        pkt[4 + 0] = 0xFD;          // valid_flag0
+        pkt[4 + 0] = 0xBD;          // valid_flag0 (no 0x40 mic vol)
         pkt[4 + 1] = 0xF7;          // valid_flag1
         pkt[4 + 2] = 0x00;          // motor_right
         pkt[4 + 3] = 0x00;          // motor_left
         pkt[4 + 4] = 0x64;          // headphone_volume: 100
         pkt[4 + 5] = 0x64;          // speaker_volume: 100
-        pkt[4 + 6] = 0xFF;          // mic_volume: max
-        pkt[4 + 7] = 0x09;          // audio_control: Sony BT audio/haptics routing default
+        pkt[4 + 6] = 0x00;          // mic_volume: off
+        pkt[4 + 7] = 0x30;          // audio_control: speaker/haptics output routing only (mic bits 0..3 = 0 so BT mic doesn't flood 0x31!)
         pkt[4 + 8] = 0x00;          // mute_button_led
-        pkt[4 + 9] = 0x00;          // power_save_control: unmute haptics & audio
+        pkt[4 + 9] = 0x10;          // power_save_control: unmute haptics & audio (bits 2,3=0), keep BT mic stream disabled (bit 4=1)
         pkt[4 + 36] = 0x00;         // reduce_motor_power: 0 dB (100% full actuator & trigger force)
         pkt[4 + 37] = 0x0A;         // audio_control2: 0x08 (haptics/speaker amp enable) | 0x02 (+6 dB preamp)
         pkt[4 + 38] = 0x02;         // valid_flag2: LIGHTBAR_SETUP_CONTROL_ENABLE
@@ -100,13 +100,12 @@ public static class DualSenseBtPackets
         // audio_control=0x09, audio_control2=0x0A, power_save=0x00, reduce_motor_power=0x00) on unlock & stream transitions.
         if (unlockAudioPower || unlockLightbarSetup)
         {
-            pkt[3 + 0] |= 0xF0; // valid_flag0: headphone vol (0x10) | speaker vol (0x20) | mic vol (0x40) | audio_control (0x80)
+            pkt[3 + 0] |= 0xB0; // valid_flag0: headphone vol (0x10) | speaker vol (0x20) | audio_control (0x80) — never 0x40 mic!
             pkt[3 + 1] |= 0xE2; // valid_flag1: POWER_SAVE (0x02) | HAPTICS_LPF (0x20) | MOTOR_POWER (0x40) | AUDIO_CONTROL2 (0x80)
             pkt[3 + 4] = 0x64;  // headphone_volume: 100
             pkt[3 + 5] = 0x64;  // speaker_volume: 100
-            pkt[3 + 6] = 0xFF;  // mic_volume: max
-            pkt[3 + 7] = speakerActive && !headphonesPlugged ? (byte)0x39 : (byte)0x09; // audio_control
-            pkt[3 + 9] &= unchecked((byte)~0x8C); // Clear HAPTICS(0x04) | AUDIO(0x08) | HAPTICS_MUTE(0x80)
+            pkt[3 + 7] = headphonesPlugged ? (byte)0x00 : (byte)0x30; // audio_control: output routing only, mic bits = 0!
+            pkt[3 + 9] = (byte)((pkt[3 + 9] & ~0x8C) | 0x10); // Clear HAPTICS(0x04)|AUDIO(0x08)|MUTE(0x80), keep DISABLE_MIC(0x10)
             pkt[3 + 36] = 0x00; // reduce_motor_power: 0 = full 100% rumble/haptics & trigger strength
             pkt[3 + 37] = 0x0A; // audio_control2: 0x08 (amp enable) | 0x02 (+6 dB preamp)
         }
@@ -128,12 +127,12 @@ public static class DualSenseBtPackets
 
         if (speakerActive)
         {
-            // Keep speaker volume maxed & route output cleanly (0x39 = internal speaker, 0x09 = headset jack).
+            // Keep speaker volume maxed & route output cleanly (0x30 = internal speaker, 0x00 = headset jack, mic bits = 0).
             pkt[3 + 0] |= 0xB0; // valid headphone/speaker vol + audio control flags
             pkt[3 + 1] |= 0x80; // valid_flag1: AUDIO_CONTROL2_ENABLE
             pkt[3 + 4] = 0x64;
             pkt[3 + 5] = 0x64;
-            pkt[3 + 7] = headphonesPlugged ? (byte)0x09 : (byte)0x39;
+            pkt[3 + 7] = headphonesPlugged ? (byte)0x00 : (byte)0x30;
             pkt[3 + 37] = 0x0A;
         }
 

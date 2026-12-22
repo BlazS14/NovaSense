@@ -44,6 +44,16 @@ public sealed class ProtocolTests
         uint actual = BitConverter.ToUInt32(pkt, 74);
         Assert.Equal(expected, actual);
         Assert.NotEqual(0u, actual);
+
+        // Input CRC-32 (seed 0xA1) accepts valid 78-byte BT 0x31 input reports and rejects corrupted/non-HID packets
+        var btIn = new byte[78];
+        btIn[0] = 0x31;
+        btIn[2 + 52] = 0x07;
+        uint inCrc = Crc32DualSense.Compute(Crc32DualSense.InputSeed, btIn.AsSpan(0, 74));
+        BitConverter.TryWriteBytes(btIn.AsSpan(74, 4), inCrc);
+        Assert.True(Crc32DualSense.VerifyInputCrc(btIn));
+        btIn[2 + 9] = 0xFF; // corrupt button byte
+        Assert.False(Crc32DualSense.VerifyInputCrc(btIn));
     }
 
     [Fact]
@@ -178,9 +188,10 @@ public sealed class ProtocolTests
         Assert.Equal((byte)(5 << 4), unlock[1]);
         Assert.Equal(0x90, unlock[2]);
         Assert.Equal(0x3F, unlock[3]);
-        Assert.Equal(0xFD, unlock[4]); // valid_flag0 = 0xFD (audio/haptics routing + exit legacy rumble)
+        Assert.Equal(0xBD, unlock[4]); // valid_flag0 = 0xBD (audio/haptics routing + exit legacy rumble, BT mic OFF)
         Assert.Equal(0xF7, unlock[5]); // valid_flag1 = 0xF7 (full audio_control2 + haptics LPF + motor power + lights)
-        Assert.Equal(0x09, unlock[11]); // audio_control = 0x09
+        Assert.Equal(0x30, unlock[11]); // audio_control = 0x30 (speaker/haptics output routing, mic bits = 0)
+        Assert.Equal(0x10, unlock[13]); // power_save_control = 0x10 (haptics/audio enabled, BT mic disabled)
         Assert.Equal(0x0A, unlock[41]); // audio_control2 = 0x0A
         Assert.Equal(0x02, unlock[42]);
         Assert.Equal(0x02, unlock[45]);

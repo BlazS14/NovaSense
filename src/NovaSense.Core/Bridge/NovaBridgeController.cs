@@ -1052,6 +1052,8 @@ public sealed class NovaBridgeController : IDisposable
             for (int attempt = 0; attempt < 4 && !ct.IsCancellationRequested; attempt++)
             {
                 int initRead = _bt.ReadReport(readBuf, 50);
+                if (initRead >= 78 && readBuf[0] == 0x31 && !Crc32DualSense.VerifyInputCrc(readBuf.AsSpan(0, 78)))
+                    continue;
                 if (initRead > 0 && DualSenseInputState.TryParse(readBuf.AsSpan(0, initRead), out var firstState))
                 {
                     Volatile.Write(ref _latestState, firstState);
@@ -1259,7 +1261,9 @@ public sealed class NovaBridgeController : IDisposable
 
             // Foreground input loop
             int reportCounter = 0;
+            int crcDropCounter = 0;
             long lastHzTicks = Environment.TickCount64;
+            long lastCrcLogTicks = 0;
 
             try
             {
@@ -1273,6 +1277,22 @@ public sealed class NovaBridgeController : IDisposable
                     }
                     if (n == 0)
                         continue;
+
+                    // CRITICAL SAFETY GUARD: Reject any BT 0x31 packet whose IEEE CRC-32 (seed 0xA1) does NOT match!
+                    // Prevents corrupted L2CAP packets or non-HID BT audio/mic sub-packets from EVER triggering phantom
+                    // buttons, PS-chords, or Windows SendInput shortcuts!
+                    if (readBuf[0] == 0x31 && (n < 78 || !Crc32DualSense.VerifyInputCrc(readBuf.AsSpan(0, 78))))
+                    {
+                        crcDropCounter++;
+                        long nowDrop = Environment.TickCount64;
+                        if (nowDrop - lastCrcLogTicks >= 5000)
+                        {
+                            lastCrcLogTicks = nowDrop;
+                            NovaLog.Warn($"[P{SlotIndex + 1}] Ignored {crcDropCounter} non-HID/bad-CRC BT 0x31 packet(s) (len={n}, b1=0x{readBuf[1]:X2}).");
+                            crcDropCounter = 0;
+                        }
+                        continue;
+                    }
 
                     if (!DualSenseInputState.TryParse(readBuf.AsSpan(0, n), out var parsed))
                         continue;
