@@ -259,6 +259,20 @@ public static class Win32Hid
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern unsafe bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, char* lpExeName, ref uint lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool K32EmptyWorkingSet(IntPtr hProcess);
+
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr GetCurrentProcess();
+
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
@@ -271,16 +285,60 @@ public static class Win32Hid
             DwmSetWindowAttribute(hwnd, 19, ref dark, sizeof(int));
     }
 
-    public static string GetForegroundProcessName()
+    public static void TrimWorkingSet()
+    {
+        try { K32EmptyWorkingSet(GetCurrentProcess()); } catch { }
+    }
+
+    private static IntPtr _cachedFgHwnd;
+    private static long _cachedFgTicks;
+    private static string _cachedFgProcess = string.Empty;
+
+    public static unsafe string GetForegroundProcessName()
     {
         try
         {
             var hwnd = GetForegroundWindow();
-            if (hwnd == IntPtr.Zero) return string.Empty;
+            if (hwnd == IntPtr.Zero)
+            {
+                _cachedFgHwnd = IntPtr.Zero;
+                _cachedFgProcess = string.Empty;
+                return string.Empty;
+            }
+
+            long now = Environment.TickCount64;
+            if (hwnd == _cachedFgHwnd && (now - _cachedFgTicks) < 2000)
+                return _cachedFgProcess;
+
             GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pid == 0) return string.Empty;
-            using var proc = System.Diagnostics.Process.GetProcessById((int)pid);
-            return proc.ProcessName;
+            if (pid == 0)
+                return string.Empty;
+
+            // Lightweight Win32 query (avoids allocating System.Diagnostics.Process snapshots 4x/sec).
+            const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+            IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (hProc == IntPtr.Zero)
+                return string.Empty;
+
+            try
+            {
+                char* buf = stackalloc char[260];
+                uint len = 260;
+                if (!QueryFullProcessImageNameW(hProc, 0, buf, ref len) || len == 0)
+                    return string.Empty;
+
+                var fullPath = new ReadOnlySpan<char>(buf, (int)len);
+                var nameSpan = System.IO.Path.GetFileNameWithoutExtension(fullPath);
+                string procName = nameSpan.ToString();
+                _cachedFgHwnd = hwnd;
+                _cachedFgTicks = now;
+                _cachedFgProcess = procName;
+                return procName;
+            }
+            finally
+            {
+                CloseHandle(hProc);
+            }
         }
         catch
         {

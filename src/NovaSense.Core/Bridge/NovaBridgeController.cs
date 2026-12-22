@@ -135,12 +135,17 @@ public sealed class NovaBridgeController : IDisposable
     private readonly ActivePadSlot?[] _slots = new ActivePadSlot?[MaxSupportedSlots];
     private readonly object _slotsLock = new();
     private readonly SemaphoreSlim _deviceChangeSignal = new(0, 1);
+    private readonly SemaphoreSlim _uiWakeSignal = new(0, 1);
 
+    private DeviceChangeMonitor? _deviceMonitor;
     private CancellationTokenSource? _cts;
     private Task? _discoveryLoop;
     private Task? _uiLoop;
     private volatile int _selectedSlotIndex;
     private volatile bool _hasDuplicateUsbWriterConflict;
+    private volatile bool _isUiVisible = true;
+    private int _highResTimerActive;
+    private string _lastHiddenTrayKey = string.Empty;
 
     public NovaSettings Settings => _settings;
     public BridgeStatusSnapshot CurrentStatus { get; private set; } = new();
@@ -178,13 +183,51 @@ public sealed class NovaBridgeController : IDisposable
         if (_discoveryLoop != null)
             return;
 
-        Win32Hid.timeBeginPeriod(1);
         if (_settings.PreventDefaultAudioSteal)
             _audioGuard.SnapshotCurrentNonDualSenseDefaults();
+        _deviceMonitor = new DeviceChangeMonitor(NotifyDeviceTopologyChanged);
         _cts = new CancellationTokenSource();
         _discoveryLoop = Task.Run(() => DiscoveryLoopAsync(_cts.Token), _cts.Token);
         _uiLoop = Task.Run(() => UiBroadcastLoopAsync(_cts.Token), _cts.Token);
         NovaLog.Info($"NovaSense v2 bridge started (up to {_settings.MaxControllers} simultaneous wireless DualSense pads).");
+    }
+
+    /// <summary>
+    /// Tells the bridge whether the WPF UI window is currently visible on screen.
+    /// When hidden in the tray, status broadcasts slow down 12x and skip redundant UI ticks for near-zero idle CPU.
+    /// </summary>
+    public void SetUiVisible(bool visible)
+    {
+        _isUiVisible = visible;
+        if (visible)
+        {
+            _lastHiddenTrayKey = string.Empty;
+            WakeUiLoop();
+        }
+    }
+
+    private void WakeUiLoop()
+    {
+        try
+        {
+            if (_uiWakeSignal.CurrentCount == 0)
+                _uiWakeSignal.Release();
+        }
+        catch { }
+    }
+
+    private void UpdateHighResTimerState(int connectedCount)
+    {
+        if (connectedCount > 0)
+        {
+            if (Interlocked.Exchange(ref _highResTimerActive, 1) == 0)
+                Win32Hid.timeBeginPeriod(1);
+        }
+        else
+        {
+            if (Interlocked.Exchange(ref _highResTimerActive, 0) == 1)
+                Win32Hid.timeEndPeriod(1);
+        }
     }
 
     public void NotifySettingsChanged()
@@ -276,12 +319,15 @@ public sealed class NovaBridgeController : IDisposable
     private int ConnectedSlotCount()
     {
         lock (_slotsLock)
-        {
-            int count = 0;
-            for (int i = 0; i < MaxSupportedSlots; i++)
-                if (_slots[i] != null) count++;
-            return count;
-        }
+            return ConnectedSlotCountUnlocked();
+    }
+
+    private int ConnectedSlotCountUnlocked()
+    {
+        int count = 0;
+        for (int i = 0; i < MaxSupportedSlots; i++)
+            if (_slots[i] != null) count++;
+        return count;
     }
 
     private async Task DiscoveryLoopAsync(CancellationToken ct)
@@ -317,16 +363,20 @@ public sealed class NovaBridgeController : IDisposable
                             continue;
 
                         var padSlot = new ActivePadSlot(this, freeSlot, bt);
+                        int countNow;
                         lock (_slotsLock)
                         {
                             _slots[freeSlot] = padSlot;
+                            countNow = ConnectedSlotCountUnlocked();
                         }
+                        UpdateHighResTimerState(countNow);
                         _activeByPath[c.DevicePath] = padSlot;
 
                         // Auto-select first connected controller if current selection is empty
                         if (_slots[_selectedSlotIndex] == null)
                             _selectedSlotIndex = freeSlot;
 
+                        WakeUiLoop();
                         _ = Task.Run(() => RunPadSlotAsync(padSlot, ct), ct);
                     }
                 }
@@ -343,7 +393,9 @@ public sealed class NovaBridgeController : IDisposable
                 // device or unrelated wired-only controllers!) so games don't fight over LEDs/inputs.
                 SyncDuplicateChargingUsbCloaking(allCandidates);
 
-                await _deviceChangeSignal.WaitAsync(200, ct);
+                // Headless Win32 DeviceChangeMonitor wakes _deviceChangeSignal in <5ms on any HID plug/unplug,
+                // so the periodic fallback scan only needs to run every 5 seconds (25x lower background CPU!).
+                await _deviceChangeSignal.WaitAsync(5000, ct);
             }
             catch (OperationCanceledException)
             {
@@ -454,13 +506,16 @@ public sealed class NovaBridgeController : IDisposable
         finally
         {
             _activeByPath.TryRemove(slot.DevicePath, out _);
+            int remaining;
             lock (_slotsLock)
             {
                 if (_slots[slot.SlotIndex] == slot)
                     _slots[slot.SlotIndex] = null;
+                remaining = ConnectedSlotCountUnlocked();
             }
+            UpdateHighResTimerState(remaining);
             slot.Dispose();
-            PublishCombinedStatus();
+            PublishCombinedStatus(forceEmit: true);
             NotifyDeviceTopologyChanged();
         }
     }
@@ -471,8 +526,10 @@ public sealed class NovaBridgeController : IDisposable
         {
             try
             {
-                PublishCombinedStatus();
-                await Task.Delay(120, ct); // Snappy 8 Hz UI refresh for live VU & stick visualizer
+                PublishCombinedStatus(forceEmit: false);
+                // 8 Hz (120 ms) while window is open for live VU/stick graphs; 0.67 Hz (1500 ms) when minimized/hidden in tray!
+                int waitMs = _isUiVisible ? 120 : 1500;
+                await _uiWakeSignal.WaitAsync(waitMs, ct);
             }
             catch (OperationCanceledException)
             {
@@ -482,7 +539,7 @@ public sealed class NovaBridgeController : IDisposable
         }
     }
 
-    private void PublishCombinedStatus()
+    private void PublishCombinedStatus(bool forceEmit = true)
     {
         var slotSnaps = new List<ControllerSlotSnapshot>(MaxSupportedSlots);
         ActivePadSlot? primary = null;
@@ -590,6 +647,17 @@ public sealed class NovaBridgeController : IDisposable
         };
 
         CurrentStatus = combined;
+
+        // When minimized/closed to tray, skip waking the UI dispatcher if nothing tray-visible changed!
+        if (!_isUiVisible && !forceEmit)
+        {
+            int hzBucket = combined.PollingRateHz / 25;
+            string trayKey = $"{combined.IsConnected}|{combined.ConnectedCount}|{combined.SelectedSlotIndex}|{combined.BatteryPercent}|{combined.IsCharging}|{combined.IsFull}|{combined.IsPluggedInHold}|{combined.IsTouchpadMouseEnabled}|{combined.ControllerName}|{hzBucket}";
+            if (string.Equals(trayKey, _lastHiddenTrayKey, StringComparison.Ordinal))
+                return;
+            _lastHiddenTrayKey = trayKey;
+        }
+
         try { StatusChanged?.Invoke(combined); } catch { }
     }
 
@@ -622,10 +690,12 @@ public sealed class NovaBridgeController : IDisposable
             }
         }
         _loopbackHaptics.Dispose();
+        _deviceMonitor?.Dispose();
         _hidHide.Dispose();
-        Win32Hid.timeEndPeriod(1);
+        UpdateHighResTimerState(0);
         _cts?.Dispose();
         _deviceChangeSignal.Dispose();
+        _uiWakeSignal.Dispose();
     }
 
     private sealed class ActivePadSlot : IDisposable
@@ -885,15 +955,15 @@ public sealed class NovaBridgeController : IDisposable
                     _stateDirty = true;
                 }
             };
-            _usbServer.IsoAudioOutReceived += pcm =>
+            _usbServer.IsoAudioOutSegmentReceived += (buf, len) =>
             {
                 if (_owner._settings.EnableAudioHaptics)
                 {
-                    _audio.PushInterleaved4ChPcm(pcm);
+                    _audio.PushInterleaved4ChPcm(buf.AsSpan(0, len));
                     if (!_loggedFirstIsoAudio && _audio.IsAudioActive)
                     {
                         _loggedFirstIsoAudio = true;
-                        NovaLog.Info($"[P{SlotIndex + 1}] First USB 4ch HD haptics/speaker stream active ({pcm.Length}B/URB, hapPeak={_audio.HapticsPeakLeft:0.00}/{_audio.HapticsPeakRight:0.00}, spkPeak={_audio.SpeakerPeakLeft:0.00}/{_audio.SpeakerPeakRight:0.00}).");
+                        NovaLog.Info($"[P{SlotIndex + 1}] First USB 4ch HD haptics/speaker stream active ({len}B/URB, hapPeak={_audio.HapticsPeakLeft:0.00}/{_audio.HapticsPeakRight:0.00}, spkPeak={_audio.SpeakerPeakLeft:0.00}/{_audio.SpeakerPeakRight:0.00}).");
                     }
                 }
             };
@@ -992,6 +1062,7 @@ public sealed class NovaBridgeController : IDisposable
                 Span<sbyte> haptics128 = stackalloc sbyte[128];
                 Span<byte> opus1 = stackalloc byte[200];
                 Span<byte> opus2 = stackalloc byte[200];
+                var copy47 = new byte[47];
                 var sw = Stopwatch.StartNew();
                 const double twoBlockMs = 1024.0 * 1000.0 / 48000.0; // 21.333 ms
                 double nextSendMs = sw.Elapsed.TotalMilliseconds;
@@ -1029,10 +1100,9 @@ public sealed class NovaBridgeController : IDisposable
                         _stateDirty = false;
                         lastLightPushTicks = now;
 
-                        byte[] copy47;
                         lock (_usbPayloadLock)
                         {
-                            copy47 = (byte[])_lastGameUsbPayload47.Clone();
+                            Array.Copy(_lastGameUsbPayload47, 0, copy47, 0, 47);
                         }
 
                         _triggers.ApplyToPayload(copy47, eff, forcePreview: isDesktopForeground);

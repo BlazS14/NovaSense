@@ -16,6 +16,11 @@ public sealed class TrayController : IDisposable
     private readonly ToolStripMenuItem _touchpadItem;
     private readonly ToolStripMenuItem _gyroItem;
     private readonly ToolStripMenuItem _autoStartItem;
+    private string _lastIconKey = string.Empty;
+    private string _lastTooltip = string.Empty;
+    private string _lastStatusText = string.Empty;
+    private string _lastBatteryText = string.Empty;
+    private bool _disposed;
 
     public event Action? OpenRequested;
     public event Action? QuitRequested;
@@ -123,6 +128,13 @@ public sealed class TrayController : IDisposable
         quitItem.Click += (_, _) => QuitRequested?.Invoke();
         menu.Items.Add(quitItem);
 
+        menu.Opening += (_, _) =>
+        {
+            _touchpadItem.Checked = _bridge.Settings.TouchpadMouseEnabled;
+            _gyroItem.Checked = _bridge.Settings.GyroMouseEnabled;
+            _autoStartItem.Checked = StartupRegistry.IsEnabled();
+        };
+
         _notifyIcon = new NotifyIcon
         {
             Icon = _renderer.Render(false, 0, false, false),
@@ -148,17 +160,20 @@ public sealed class TrayController : IDisposable
 
     public void Update(BridgeStatusSnapshot snap)
     {
+        if (_disposed) return;
         bool pluggedIn = snap.IsCharging || snap.IsFull || snap.IsPluggedInHold;
-        _notifyIcon.Icon = _renderer.Render(snap.IsConnected, snap.BatteryPercent, snap.IsCharging, snap.IsTouchpadMouseEnabled, pluggedIn);
-        _touchpadItem.Checked = snap.IsTouchpadMouseEnabled;
-        _gyroItem.Checked = _bridge.Settings.GyroMouseEnabled;
-        _autoStartItem.Checked = StartupRegistry.IsEnabled();
+        string iconKey = $"{snap.IsConnected}|{snap.BatteryPercent}|{snap.IsCharging}|{snap.IsTouchpadMouseEnabled}|{pluggedIn}";
+        if (!string.Equals(iconKey, _lastIconKey, StringComparison.Ordinal))
+        {
+            _lastIconKey = iconKey;
+            _notifyIcon.Icon = _renderer.Render(snap.IsConnected, snap.BatteryPercent, snap.IsCharging, snap.IsTouchpadMouseEnabled, pluggedIn);
+        }
 
         if (!snap.IsConnected)
         {
-            _statusItem.Text = "DualSense: Disconnected";
-            _batteryItem.Text = "Battery: --";
-            _notifyIcon.Text = "NovaSense — Waiting for DualSense";
+            SetIfChanged(ref _lastStatusText, "DualSense: Disconnected", v => _statusItem.Text = v);
+            SetIfChanged(ref _lastBatteryText, "Battery: --", v => _batteryItem.Text = v);
+            SetIfChanged(ref _lastTooltip, "NovaSense — Waiting for DualSense", v => _notifyIcon.Text = v);
             return;
         }
 
@@ -167,11 +182,21 @@ public sealed class TrayController : IDisposable
             : snap.IsCharging ? " (Charging)"
             : "";
         string pads = snap.ConnectedCount > 1 ? $" [{snap.ConnectedCount} pads]" : "";
-        _statusItem.Text = $"P{snap.SelectedSlotIndex + 1} {snap.ControllerName} — {snap.PollingRateHz} Hz{pads}";
-        _batteryItem.Text = $"Battery: {snap.BatteryPercent}%{chg} {snap.EstimatedTimeRemaining}";
+        SetIfChanged(ref _lastStatusText, $"P{snap.SelectedSlotIndex + 1} {snap.ControllerName} — {snap.PollingRateHz} Hz{pads}", v => _statusItem.Text = v);
+        SetIfChanged(ref _lastBatteryText, $"Battery: {snap.BatteryPercent}%{chg} {snap.EstimatedTimeRemaining}", v => _batteryItem.Text = v);
 
         string tooltip = $"NovaSense{pads}: {snap.BatteryPercent}%{chg} | {snap.PollingRateHz} Hz";
-        _notifyIcon.Text = tooltip.Length > 63 ? tooltip[..63] : tooltip;
+        if (tooltip.Length > 63) tooltip = tooltip[..63];
+        SetIfChanged(ref _lastTooltip, tooltip, v => _notifyIcon.Text = v);
+    }
+
+    private static void SetIfChanged(ref string field, string next, Action<string> apply)
+    {
+        if (!string.Equals(field, next, StringComparison.Ordinal))
+        {
+            field = next;
+            apply(next);
+        }
     }
 
     public void ShowBalloon(string title, string text, ToolTipIcon icon = ToolTipIcon.Info)
@@ -181,6 +206,8 @@ public sealed class TrayController : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _renderer.Dispose();

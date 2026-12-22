@@ -28,10 +28,36 @@ public partial class MainWindow : Window
     private bool _allowClose;
     private bool _driverPromptChecked;
     private bool _updateInProgress;
+    private bool _logDirty;
+    private string _lastSlotListKey = string.Empty;
     private AppUpdateInfo? _availableUpdate;
     private StagedAppUpdate? _stagedUpdate;
     private readonly StringBuilder _logBuilder = new();
     private readonly Ellipse[] _ledDots;
+    private readonly Action<LogEntry> _logHandler;
+
+    // Pre-frozen reusable brushes (zero WPF brush allocations per UI tick!).
+    private static readonly SolidColorBrush BrushGreen = Freeze(Color.FromRgb(52, 211, 153));
+    private static readonly SolidColorBrush BrushAmber = Freeze(Color.FromRgb(251, 191, 36));
+    private static readonly SolidColorBrush BrushRose = Freeze(Color.FromRgb(251, 113, 133));
+    private static readonly SolidColorBrush BrushCyan = Freeze(Color.FromRgb(34, 211, 238));
+    private static readonly SolidColorBrush BrushMuted = Freeze(Color.FromRgb(100, 114, 143));
+    private static readonly SolidColorBrush BrushMutedText = Freeze(Color.FromRgb(146, 160, 188));
+    private static readonly SolidColorBrush BrushOrange = Freeze(Color.FromRgb(251, 146, 60));
+    private static readonly SolidColorBrush BrushLedLit = Freeze(Color.FromRgb(245, 250, 255));
+    private static readonly SolidColorBrush BrushLedOff = Freeze(Color.FromRgb(42, 50, 72));
+    private static readonly SolidColorBrush BrushSlotBgSelected = Freeze(Color.FromRgb(28, 39, 64));
+    private static readonly SolidColorBrush BrushSlotBgNormal = Freeze(Color.FromRgb(20, 25, 38));
+    private static readonly SolidColorBrush BrushSlotBorderSelected = Freeze(Color.FromRgb(62, 139, 255));
+    private static readonly SolidColorBrush BrushSlotBorderNormal = Freeze(Color.FromRgb(35, 43, 64));
+    private readonly SolidColorBrush _lightPreviewBrush = new(Color.FromRgb(0, 128, 255));
+
+    private static SolidColorBrush Freeze(Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
 
     public MainWindow(NovaBridgeController bridge)
     {
@@ -41,6 +67,7 @@ public partial class MainWindow : Window
 
         AppVersionBadgeText.Text = AppUpdater.CurrentVersionString;
         _ledDots = [LedDot0, LedDot1, LedDot2, LedDot3, LedDot4];
+        LightPreviewBorder.Background = _lightPreviewBrush;
 
         SourceInitialized += (_, _) =>
         {
@@ -52,6 +79,8 @@ public partial class MainWindow : Window
             }
         };
         ContentRendered += (_, _) => CheckAndPromptMissingDriversOnFirstShow();
+        IsVisibleChanged += (_, _) => UpdateBridgeUiVisibility();
+        StateChanged += (_, _) => UpdateBridgeUiVisibility();
 
         LightModeCombo.ItemsSource = Enum.GetValues<LightbarMode>();
         PlayerLedCombo.ItemsSource = Enum.GetValues<PlayerLedMode>();
@@ -76,7 +105,29 @@ public partial class MainWindow : Window
 
         foreach (var entry in NovaLog.Snapshot())
             AppendLogLine(entry);
-        NovaLog.EntryAdded += entry => Dispatcher.BeginInvoke(() => AppendLogLine(entry));
+        _logHandler = entry => Dispatcher.BeginInvoke(() => AppendLogLine(entry));
+        NovaLog.EntryAdded += _logHandler;
+    }
+
+    private void UpdateBridgeUiVisibility()
+    {
+        bool active = IsVisible && WindowState != WindowState.Minimized;
+        _bridge.SetUiVisible(active);
+        if (active)
+        {
+            ApplyStatus(_bridge.CurrentStatus);
+            FlushLogTextBoxIfVisible();
+        }
+        else
+        {
+            _ = App.TrimMemoryAfterDelayAsync(400);
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        NovaLog.EntryAdded -= _logHandler;
+        base.OnClosed(e);
     }
 
     public void AllowClose() => _allowClose = true;
@@ -122,6 +173,7 @@ public partial class MainWindow : Window
 
         PageTitleText.Text = title;
         PageSubtitleText.Text = sub;
+        FlushLogTextBoxIfVisible();
     }
 
     public void SyncFromSettings()
@@ -264,9 +316,9 @@ public partial class MainWindow : Window
     public void ApplyStatus(BridgeStatusSnapshot snap)
     {
         // Header Badges
-        HeaderStatusDot.Fill = new SolidColorBrush(snap.IsConnected
-            ? (snap.IsUsbAttached ? Color.FromRgb(52, 211, 153) : Color.FromRgb(251, 191, 36))
-            : Color.FromRgb(100, 114, 143));
+        HeaderStatusDot.Fill = snap.IsConnected
+            ? (snap.IsUsbAttached ? BrushGreen : BrushAmber)
+            : BrushMuted;
         HeaderProfileText.Text = $"Profile: {snap.ActiveProfileName}";
         HzBadgeText.Text = snap.IsConnected ? $"{snap.PollingRateHz} Hz" : "-- Hz";
         HeaderPowerOffBtn.IsEnabled = snap.IsConnected;
@@ -301,17 +353,17 @@ public partial class MainWindow : Window
             : snap.IsPluggedInHold ? "PLUGGED IN"
             : snap.IsCharging ? "CHARGING"
             : "";
-        BatteryStateText.Foreground = new SolidColorBrush(
-            snap.IsChargeFault ? Color.FromRgb(251, 191, 36)
-            : snap.IsPluggedInHold ? Color.FromRgb(34, 211, 238)
-            : Color.FromRgb(52, 211, 153));
+        BatteryStateText.Foreground =
+            snap.IsChargeFault ? BrushAmber
+            : snap.IsPluggedInHold ? BrushCyan
+            : BrushGreen;
         BatteryEtaText.Text = snap.IsConnected ? snap.EstimatedTimeRemaining : "";
         BatteryBar.Value = snap.IsConnected ? snap.BatteryPercent : 0;
-        BatteryBar.Foreground = new SolidColorBrush(
-            snap.IsCharging ? Color.FromRgb(34, 211, 238)
-            : snap.BatteryPercent <= 20 ? Color.FromRgb(251, 113, 133)
-            : snap.BatteryPercent <= 50 ? Color.FromRgb(251, 191, 36)
-            : Color.FromRgb(52, 211, 153));
+        BatteryBar.Foreground =
+            snap.IsCharging ? BrushCyan
+            : snap.BatteryPercent <= 20 ? BrushRose
+            : snap.BatteryPercent <= 50 ? BrushAmber
+            : BrushGreen;
 
         UsbStatusText.Text = snap.IsUsbAttached
             ? (snap.IsXInputActive ? $"USB/IP: Port {snap.UsbPort} + XInput" : $"USB/IP: Port {snap.UsbPort} (480 Mbps)")
@@ -339,13 +391,15 @@ public partial class MainWindow : Window
         }
 
         // Lightbar & 5 Physical Player LED Preview (mirrors hardware breathing dimmer when charging!)
-        LightPreviewBorder.Background = new SolidColorBrush(Color.FromRgb(snap.ActiveLightR, snap.ActiveLightG, snap.ActiveLightB));
+        var desiredLightColor = Color.FromRgb(snap.ActiveLightR, snap.ActiveLightG, snap.ActiveLightB);
+        if (_lightPreviewBrush.Color != desiredLightColor)
+            _lightPreviewBrush.Color = desiredLightColor;
         byte ledMask = snap.IsConnected ? snap.ActivePlayerLedMask : (byte)0;
         double ledOpacity = snap.ActivePlayerLedBrightness switch { 1 => 0.62, 2 => 0.30, _ => 1.0 };
         for (int i = 0; i < 5; i++)
         {
             bool lit = (ledMask & (1 << i)) != 0;
-            _ledDots[i].Fill = new SolidColorBrush(lit ? Color.FromRgb(245, 250, 255) : Color.FromRgb(42, 50, 72));
+            _ledDots[i].Fill = lit ? BrushLedLit : BrushLedOff;
             _ledDots[i].Opacity = lit ? ledOpacity : 1.0;
         }
 
@@ -355,17 +409,17 @@ public partial class MainWindow : Window
         OverviewSpkL.Value = snap.SpeakerPeakLeft * 100.0;
         OverviewSpkR.Value = snap.SpeakerPeakRight * 100.0;
         OverviewMicBadge.Text = snap.IsMicMuted ? "Mic: MUTED (Orange LED)" : "Mic: Live";
-        OverviewMicBadge.Foreground = new SolidColorBrush(snap.IsMicMuted ? Color.FromRgb(251, 146, 60) : Color.FromRgb(146, 160, 188));
+        OverviewMicBadge.Foreground = snap.IsMicMuted ? BrushOrange : BrushMutedText;
         OverviewIdleBadge.Text = snap.IsConnected ? $"Idle: {snap.IdleSeconds}s" : "Idle: --";
 
         // Multi-Pad Bandwidth Meter & Foreground App
         ConnectedCountBadge.Text = $"{snap.ConnectedCount} / {_bridge.Settings.MaxControllers}";
         BtBandwidthBar.Value = Math.Min(1800, snap.EstimatedBluetoothKbps);
         BtBandwidthText.Text = $"{snap.EstimatedBluetoothKbps} / 1800 kbps";
-        BtBandwidthBar.Foreground = new SolidColorBrush(
-            snap.EstimatedBluetoothKbps < 900 ? Color.FromRgb(52, 211, 153)
-            : snap.EstimatedBluetoothKbps < 1450 ? Color.FromRgb(251, 191, 36)
-            : Color.FromRgb(251, 113, 133));
+        BtBandwidthBar.Foreground =
+            snap.EstimatedBluetoothKbps < 900 ? BrushGreen
+            : snap.EstimatedBluetoothKbps < 1450 ? BrushAmber
+            : BrushRose;
         ForegroundAppText.Text = string.IsNullOrEmpty(snap.ForegroundProcessName)
             ? "Foreground process: --"
             : $"Foreground process: {snap.ForegroundProcessName}.exe  •  Active profile: {snap.ActiveProfileName}";
@@ -384,6 +438,15 @@ public partial class MainWindow : Window
 
     private void RenderSlotList(BridgeStatusSnapshot snap)
     {
+        var keySb = new StringBuilder(64);
+        keySb.Append(snap.SelectedSlotIndex).Append(':');
+        foreach (var s in snap.Slots)
+            keySb.Append(s.SlotIndex).Append(',').Append(s.ControllerName).Append(',').Append(s.BatteryPercent).Append(',').Append(s.IsCharging ? '1' : '0').Append(';');
+        string slotKey = keySb.ToString();
+        if (string.Equals(slotKey, _lastSlotListKey, StringComparison.Ordinal))
+            return;
+        _lastSlotListKey = slotKey;
+
         NoPadsHintText.Visibility = snap.Slots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SlotListPanel.Children.Clear();
 
@@ -393,8 +456,8 @@ public partial class MainWindow : Window
             var (cr, cg, cb) = LightbarEngine.GetSlotColor(slot.SlotIndex);
             var btn = new Button
             {
-                Background = new SolidColorBrush(selected ? Color.FromRgb(28, 39, 64) : Color.FromRgb(20, 25, 38)),
-                BorderBrush = new SolidColorBrush(selected ? Color.FromRgb(62, 139, 255) : Color.FromRgb(35, 43, 64)),
+                Background = selected ? BrushSlotBgSelected : BrushSlotBgNormal,
+                BorderBrush = selected ? BrushSlotBorderSelected : BrushSlotBorderNormal,
                 Padding = new Thickness(9, 7, 9, 7),
                 Margin = new Thickness(0, 0, 0, 5),
                 HorizontalContentAlignment = HorizontalAlignment.Stretch
@@ -409,7 +472,7 @@ public partial class MainWindow : Window
             {
                 Width = 9,
                 Height = 9,
-                Fill = new SolidColorBrush(Color.FromRgb(cr, cg, cb)),
+                Fill = Freeze(Color.FromRgb(cr, cg, cb)),
                 Margin = new Thickness(0, 0, 8, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -429,7 +492,7 @@ public partial class MainWindow : Window
                 Text = slot.IsCharging ? $"⚡{slot.BatteryPercent}%" : $"{slot.BatteryPercent}%",
                 FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(slot.BatteryPercent <= 20 ? Color.FromRgb(251, 113, 133) : Color.FromRgb(52, 211, 153)),
+                Foreground = slot.BatteryPercent <= 20 ? BrushRose : BrushGreen,
                 VerticalAlignment = VerticalAlignment.Center
             };
             Grid.SetColumn(bat, 2);
@@ -1578,6 +1641,15 @@ public partial class MainWindow : Window
         _logBuilder.AppendLine(entry.ToString());
         if (_logBuilder.Length > 24000)
             _logBuilder.Remove(0, _logBuilder.Length - 20000);
+        _logDirty = true;
+        FlushLogTextBoxIfVisible();
+    }
+
+    private void FlushLogTextBoxIfVisible()
+    {
+        if (!_logDirty || !IsVisible || WindowState == WindowState.Minimized || PageDiagnostics.Visibility != Visibility.Visible)
+            return;
+        _logDirty = false;
         LogTextBox.Text = _logBuilder.ToString();
         LogTextBox.ScrollToEnd();
     }

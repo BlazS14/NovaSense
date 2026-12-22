@@ -89,7 +89,10 @@ public partial class App : System.Windows.Application
         var settings = NovaSettings.Load();
         _bridge = new NovaBridgeController(settings);
         _tray = new TrayController(_bridge);
-        _window = new MainWindow(_bridge);
+
+        bool minimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase))
+                         || settings.StartMinimizedToTray;
+        _bridge.SetUiVisible(!minimized);
 
         _tray.OpenRequested += () => Dispatcher.BeginInvoke(ShowMainWindow);
         _tray.QuitRequested += () => Dispatcher.BeginInvoke(() => ShutdownGracefully(keepHidHideCloaks: false));
@@ -103,7 +106,8 @@ public partial class App : System.Windows.Application
         _bridge.StatusChanged += snap => Dispatcher.BeginInvoke(() =>
         {
             _tray?.Update(snap);
-            _window?.ApplyStatus(snap);
+            if (_window != null && _window.IsVisible && _window.WindowState != WindowState.Minimized)
+                _window.ApplyStatus(snap);
         });
         _bridge.LowBatteryAlert += pct => Dispatcher.BeginInvoke(() =>
         {
@@ -125,12 +129,18 @@ public partial class App : System.Windows.Application
         });
 
         _bridge.Start();
-        _window.StartStartupUpdateCheck();
 
-        bool minimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase))
-                         || settings.StartMinimizedToTray;
         if (!minimized)
+        {
             ShowMainWindow();
+            _window?.StartStartupUpdateCheck();
+        }
+        else
+        {
+            // Stay completely headless (zero WPF GPU swapchain / visual tree) until opened from the tray!
+            _ = RunHeadlessStartupUpdateCheckAsync();
+            _ = TrimMemoryAfterDelayAsync(1500);
+        }
 
         // If we just restarted from a seamless auto-update, celebrate with a brief confirmation toast
         int updatedIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--updated-from", StringComparison.OrdinalIgnoreCase));
@@ -162,10 +172,52 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private async Task RunHeadlessStartupUpdateCheckAsync()
+    {
+        try
+        {
+            await Task.Delay(4000);
+            if (_bridge == null) return;
+            var check = await NovaSense.Core.Diagnostics.AppUpdater.CheckForUpdateAsync();
+            if (!check.UpdateAvailable || check.Latest == null) return;
+            var latest = check.Latest;
+            NovaLog.Info($"Headless startup update check: {latest.TagName} available.");
+
+            if (_bridge.Settings.AutoUpdateEnabled &&
+                !_bridge.CurrentStatus.IsHapticsStreaming &&
+                !_bridge.CurrentStatus.IsSpeakerStreaming)
+            {
+                var staged = await NovaSense.Core.Diagnostics.AppUpdater.DownloadAndStageAsync(latest);
+                if (!_bridge.CurrentStatus.IsHapticsStreaming && !_bridge.CurrentStatus.IsSpeakerStreaming)
+                {
+                    await Dispatcher.InvokeAsync(() => ApplyStagedUpdateAndRestart(staged));
+                    return;
+                }
+            }
+
+            await Dispatcher.InvokeAsync(() => ShowTrayNotification(
+                $"NovaSense {latest.TagName} Available",
+                $"A new version of NovaSense ({latest.TagName}) is ready. Open NovaSense to update in 1 click."));
+        }
+        catch { }
+    }
+
+    internal static async Task TrimMemoryAfterDelayAsync(int delayMs)
+    {
+        try
+        {
+            await Task.Delay(delayMs);
+            GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+            NovaSense.Core.Native.Win32Hid.TrimWorkingSet();
+        }
+        catch { }
+    }
+
     private void ShowMainWindow()
     {
-        if (_window == null)
+        if (_bridge == null)
             return;
+        _window ??= new MainWindow(_bridge);
         _window.Show();
         if (_window.WindowState == WindowState.Minimized)
             _window.WindowState = WindowState.Normal;
@@ -188,6 +240,7 @@ public partial class App : System.Windows.Application
         _quitKeepCloakEvent?.Dispose();
         _mutex?.ReleaseMutex();
         _mutex?.Dispose();
+        NovaLog.Flush(400);
         Shutdown(0);
     }
 }

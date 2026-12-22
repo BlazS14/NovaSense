@@ -11,10 +11,17 @@
     <AssemblyName>NovaSense</AssemblyName>
     <RootNamespace>NovaSense.App</RootNamespace>
     <ApplicationIcon>Assets\novasense.ico</ApplicationIcon>
-    <Version>2.2.0</Version>
+    <Version>2.2.3</Version>
     <Product>NovaSense</Product>
     <Description>Wireless DualSense Virtual-USB Bridge, Multi-Pad Hub, Adaptive Triggers, Lightbar Studio &amp; Touchpad/Gyro Mouse</Description>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
+    <TieredPGO>true</TieredPGO>
   </PropertyGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
   <ItemGroup>
     <Resource Include="Assets\novasense.ico" />
     <Resource Include="Assets\novasense-icon.png" />

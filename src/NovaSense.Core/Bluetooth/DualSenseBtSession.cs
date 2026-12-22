@@ -18,6 +18,7 @@ public sealed unsafe class DualSenseBtSession : IDisposable
     private readonly IntPtr _writeEvent;
     private readonly object _writeLock = new();
     private readonly object _featureLock = new();
+    private byte[] _writeScratch = [];
     private long _lastWriteWarnTicks;
 
     public ushort ProductId { get; }
@@ -248,15 +249,18 @@ public sealed unsafe class DualSenseBtSession : IDisposable
         lock (_writeLock)
         {
             int writeLen = Math.Max(report.Length, OutputLength);
-            byte[] padded = report.Length == writeLen ? report.ToArray() : new byte[writeLen];
-            if (report.Length != writeLen)
-                report.CopyTo(padded);
+            if (_writeScratch.Length < writeLen)
+                _writeScratch = new byte[writeLen];
+
+            report.CopyTo(_writeScratch);
+            if (writeLen > report.Length)
+                Array.Clear(_writeScratch, report.Length, writeLen - report.Length);
 
             Win32Hid.ResetEvent(_writeEvent);
             var ov = new Win32Hid.OVERLAPPED { hEvent = _writeEvent };
-            fixed (byte* ptr = padded)
+            fixed (byte* ptr = _writeScratch)
             {
-                bool started = Win32Hid.WriteFile(_handle, ptr, (uint)padded.Length, out _, &ov);
+                bool started = Win32Hid.WriteFile(_handle, ptr, (uint)writeLen, out _, &ov);
                 if (started)
                     return true;
 

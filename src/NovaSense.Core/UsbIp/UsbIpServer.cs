@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -45,7 +46,17 @@ public sealed class UsbIpServer : IDisposable
     private Task? _acceptTask;
     private NetworkStream? _stream;
     private readonly object _sendLock = new();
+    private readonly byte[] _inSubmitBuf = new byte[48 + 64];
+    private readonly byte[] _retUnlinkBuf = new byte[48];
     private readonly ConcurrentQueue<(uint Seqnum, uint Length)> _pendingInUrbs = new();
+
+    // Reusable per-connection scratch buffers (eliminates ~1,500+ heap allocations/sec on USB/IP hot path).
+    private byte[] _urbOutBuf = [];
+    private byte[] _urbIsoBuf = [];
+    private byte[] _packedIsoBuf = [];
+    private byte[] _replyIsoOutBuf = [];
+    private byte[] _replyIsoInBuf = [];
+    private byte[] _silentIsoInBuf = [];
 
     private long _nextIsoOutTicks;
     private long _lastIsoInDoneTicks;
@@ -56,6 +67,7 @@ public sealed class UsbIpServer : IDisposable
 
     public event Action<byte[]>? GameOutputReportReceived;
     public event Action<byte[]>? IsoAudioOutReceived;
+    public event Action<byte[], int>? IsoAudioOutSegmentReceived;
     public event Action<int>? AttachedPortResolved;
 
     public UsbIpServer(
@@ -200,15 +212,33 @@ public sealed class UsbIpServer : IDisposable
 
     public void PushInputReport(ReadOnlySpan<byte> usbReport64)
     {
-        if (_stream == null || usbReport64.Length < 64)
+        var stream = _stream;
+        if (stream == null || usbReport64.Length < 64)
             return;
 
         if (!_pendingInUrbs.TryDequeue(out var urb))
             return;
 
         int sendLen = (int)Math.Min(urb.Length, 64);
-        var buf = usbReport64[..sendLen].ToArray();
-        SendRetSubmit(urb.Seqnum, status: 0, actualLength: sendLen, payload: buf, isoDescs: null);
+        int total = 48 + sendLen;
+        lock (_sendLock)
+        {
+            var s = _stream;
+            if (s == null) return;
+            Array.Clear(_inSubmitBuf, 0, 48);
+            BinaryPrimitives.WriteUInt32BigEndian(_inSubmitBuf.AsSpan(0, 4), RetSubmit);
+            BinaryPrimitives.WriteUInt32BigEndian(_inSubmitBuf.AsSpan(4, 4), urb.Seqnum);
+            BinaryPrimitives.WriteInt32BigEndian(_inSubmitBuf.AsSpan(24, 4), sendLen);
+            usbReport64[..sendLen].CopyTo(_inSubmitBuf.AsSpan(48, sendLen));
+            try
+            {
+                s.Write(_inSubmitBuf, 0, total);
+            }
+            catch
+            {
+                // Client disconnected
+            }
+        }
     }
 
     private async Task AcceptLoopAsync(CancellationToken ct)
@@ -284,27 +314,31 @@ public sealed class UsbIpServer : IDisposable
 
                     uint transferLen = BinaryPrimitives.ReadUInt32BigEndian(urbHdr.AsSpan(24, 4));
                     int numIsoPackets = BinaryPrimitives.ReadInt32BigEndian(urbHdr.AsSpan(32, 4));
-                    byte[] setup = urbHdr[40..48];
 
-                    byte[]? outPayload = null;
+                    int outPayloadLen = 0;
                     if (direction == 0 && transferLen > 0)
                     {
-                        outPayload = new byte[transferLen];
-                        if (!await ReadExactAsync(stream, outPayload, ct))
+                        outPayloadLen = (int)transferLen;
+                        if (_urbOutBuf.Length < outPayloadLen)
+                            _urbOutBuf = new byte[outPayloadLen];
+                        if (!await ReadExactAsync(stream, _urbOutBuf, outPayloadLen, ct))
                             break;
                     }
 
-                    byte[]? isoDescs = null;
+                    int isoDescLen = 0;
                     if (numIsoPackets > 0)
                     {
-                        isoDescs = new byte[numIsoPackets * 16];
-                        if (!await ReadExactAsync(stream, isoDescs, ct))
+                        isoDescLen = numIsoPackets * 16;
+                        if (_urbIsoBuf.Length < isoDescLen)
+                            _urbIsoBuf = new byte[isoDescLen];
+                        if (!await ReadExactAsync(stream, _urbIsoBuf, isoDescLen, ct))
                             break;
                     }
 
                     if (ep == 0)
                     {
-                        HandleEp0Control(seqnum, direction, setup, outPayload, transferLen);
+                        byte[]? ep0Payload = outPayloadLen > 0 ? _urbOutBuf[..outPayloadLen] : null;
+                        HandleEp0Control(seqnum, direction, urbHdr.AsSpan(40, 8), ep0Payload, transferLen);
                     }
                     else if (ep == 4 && direction == 1)
                     {
@@ -314,33 +348,39 @@ public sealed class UsbIpServer : IDisposable
                     else if (ep == 3 && direction == 0)
                     {
                         // Interrupt OUT (HID output reports 0x02)
-                        if (outPayload != null && outPayload.Length > 0)
+                        if (outPayloadLen > 0 && GameOutputReportReceived != null)
                         {
-                            try { GameOutputReportReceived?.Invoke(outPayload); } catch { }
+                            try { GameOutputReportReceived.Invoke(_urbOutBuf[..outPayloadLen]); } catch { }
                         }
-                        SendRetSubmit(seqnum, 0, (int)transferLen, payload: null, isoDescs: null);
+                        SendRetSubmit(seqnum, 0, (int)transferLen, payload: ReadOnlySpan<byte>.Empty, isoDescs: ReadOnlySpan<byte>.Empty);
                     }
-                    else if (ep == 1 && direction == 0 && isoDescs != null)
+                    else if (ep == 1 && direction == 0 && isoDescLen > 0)
                     {
                         // Isochronous OUT (4ch 48 kHz speaker + haptics)
-                        if (outPayload != null && outPayload.Length > 0)
+                        if (outPayloadLen > 0 && (IsoAudioOutSegmentReceived != null || IsoAudioOutReceived != null))
                         {
-                            var packed = ExtractIsoOutPayload(outPayload, isoDescs);
-                            if (packed.Length > 0)
+                            int packedLen = ExtractIsoOutPayloadInto(
+                                _urbOutBuf.AsSpan(0, outPayloadLen),
+                                _urbIsoBuf.AsSpan(0, isoDescLen),
+                                ref _packedIsoBuf);
+                            if (packedLen > 0)
                             {
-                                try { IsoAudioOutReceived?.Invoke(packed); } catch { }
+                                if (IsoAudioOutSegmentReceived != null)
+                                    try { IsoAudioOutSegmentReceived.Invoke(_packedIsoBuf, packedLen); } catch { }
+                                if (IsoAudioOutReceived != null)
+                                    try { IsoAudioOutReceived.Invoke(_packedIsoBuf[..packedLen]); } catch { }
                             }
                         }
-                        CompleteIsoOut(seqnum, (int)transferLen, isoDescs);
+                        CompleteIsoOut(seqnum, (int)transferLen, _urbIsoBuf.AsSpan(0, isoDescLen));
                     }
-                    else if (ep == 2 && direction == 1 && isoDescs != null)
+                    else if (ep == 2 && direction == 1 && isoDescLen > 0)
                     {
                         // Isochronous IN (2ch 48 kHz microphone — silence fallback)
-                        CompleteIsoIn(seqnum, (int)transferLen, isoDescs);
+                        CompleteIsoIn(seqnum, (int)transferLen, _urbIsoBuf.AsSpan(0, isoDescLen));
                     }
                     else
                     {
-                        SendRetSubmit(seqnum, ErrStall, 0, payload: null, isoDescs: null);
+                        SendRetSubmit(seqnum, ErrStall, 0, payload: ReadOnlySpan<byte>.Empty, isoDescs: ReadOnlySpan<byte>.Empty);
                     }
                 }
             }
@@ -523,7 +563,44 @@ public sealed class UsbIpServer : IDisposable
         return packed;
     }
 
-    private void CompleteIsoOut(uint seqnum, int transferLen, byte[] isoDescs)
+    public static int ExtractIsoOutPayloadInto(ReadOnlySpan<byte> rawPayload, ReadOnlySpan<byte> isoDescs, ref byte[] scratch)
+    {
+        int packets = isoDescs.Length / 16;
+        if (packets <= 0 || rawPayload.Length == 0)
+            return 0;
+
+        int totalLen = 0;
+        for (int i = 0; i < packets; i++)
+        {
+            int o = i * 16;
+            int offset = (int)BinaryPrimitives.ReadUInt32BigEndian(isoDescs.Slice(o, 4));
+            int len = (int)BinaryPrimitives.ReadUInt32BigEndian(isoDescs.Slice(o + 4, 4));
+            if (len <= 0 || offset < 0 || offset >= rawPayload.Length)
+                continue;
+            totalLen += Math.Min(len, rawPayload.Length - offset);
+        }
+
+        if (totalLen <= 0)
+            return 0;
+        if (scratch.Length < totalLen)
+            scratch = new byte[totalLen];
+
+        int dst = 0;
+        for (int i = 0; i < packets; i++)
+        {
+            int o = i * 16;
+            int offset = (int)BinaryPrimitives.ReadUInt32BigEndian(isoDescs.Slice(o, 4));
+            int len = (int)BinaryPrimitives.ReadUInt32BigEndian(isoDescs.Slice(o + 4, 4));
+            if (len <= 0 || offset < 0 || offset >= rawPayload.Length)
+                continue;
+            int clamped = Math.Min(len, rawPayload.Length - offset);
+            rawPayload.Slice(offset, clamped).CopyTo(scratch.AsSpan(dst, clamped));
+            dst += clamped;
+        }
+        return totalLen;
+    }
+
+    private void CompleteIsoOut(uint seqnum, int transferLen, ReadOnlySpan<byte> isoDescs)
     {
         int packets = isoDescs.Length / 16;
         // Pace ISO OUT completions on a real-time 1 kHz USB High-Speed frame clock (1.0 ms per ISO packet)
@@ -546,20 +623,22 @@ public sealed class UsbIpServer : IDisposable
                 Thread.Sleep(waitMs);
         }
 
-        var replyIso = new byte[isoDescs.Length];
+        if (_replyIsoOutBuf.Length < isoDescs.Length)
+            _replyIsoOutBuf = new byte[isoDescs.Length];
+        var replyIso = _replyIsoOutBuf.AsSpan(0, isoDescs.Length);
         for (int i = 0; i < packets; i++)
         {
             int o = i * 16;
-            uint pktLen = BinaryPrimitives.ReadUInt32BigEndian(isoDescs.AsSpan(o + 4, 4));
-            isoDescs.AsSpan(o, 8).CopyTo(replyIso.AsSpan(o, 8)); // offset, length
-            BinaryPrimitives.WriteUInt32BigEndian(replyIso.AsSpan(o + 8, 4), pktLen); // actual_length
-            BinaryPrimitives.WriteUInt32BigEndian(replyIso.AsSpan(o + 12, 4), 0); // status = OK
+            uint pktLen = BinaryPrimitives.ReadUInt32BigEndian(isoDescs.Slice(o + 4, 4));
+            isoDescs.Slice(o, 8).CopyTo(replyIso.Slice(o, 8)); // offset, length
+            BinaryPrimitives.WriteUInt32BigEndian(replyIso.Slice(o + 8, 4), pktLen); // actual_length
+            BinaryPrimitives.WriteUInt32BigEndian(replyIso.Slice(o + 12, 4), 0); // status = OK
         }
 
-        SendRetSubmit(seqnum, 0, transferLen, payload: null, isoDescs: replyIso, errorCount: 0, numberOfPackets: packets);
+        SendRetSubmit(seqnum, 0, transferLen, payload: ReadOnlySpan<byte>.Empty, isoDescs: replyIso, errorCount: 0, numberOfPackets: packets);
     }
 
-    private void CompleteIsoIn(uint seqnum, int transferLen, byte[] isoDescs)
+    private void CompleteIsoIn(uint seqnum, int transferLen, ReadOnlySpan<byte> isoDescs)
     {
         int packets = isoDescs.Length / 16;
         long now = Stopwatch.GetTimestamp();
@@ -572,18 +651,22 @@ public sealed class UsbIpServer : IDisposable
         }
         Interlocked.Exchange(ref _lastIsoInDoneTicks, Stopwatch.GetTimestamp());
 
-        var replyIso = new byte[isoDescs.Length];
+        if (_replyIsoInBuf.Length < isoDescs.Length)
+            _replyIsoInBuf = new byte[isoDescs.Length];
+        var replyIso = _replyIsoInBuf.AsSpan(0, isoDescs.Length);
         for (int i = 0; i < packets; i++)
         {
             int o = i * 16;
-            uint pktLen = BinaryPrimitives.ReadUInt32BigEndian(isoDescs.AsSpan(o + 4, 4));
-            isoDescs.AsSpan(o, 8).CopyTo(replyIso.AsSpan(o, 8));
-            BinaryPrimitives.WriteUInt32BigEndian(replyIso.AsSpan(o + 8, 4), pktLen);
-            BinaryPrimitives.WriteUInt32BigEndian(replyIso.AsSpan(o + 12, 4), 0);
+            uint pktLen = BinaryPrimitives.ReadUInt32BigEndian(isoDescs.Slice(o + 4, 4));
+            isoDescs.Slice(o, 8).CopyTo(replyIso.Slice(o, 8));
+            BinaryPrimitives.WriteUInt32BigEndian(replyIso.Slice(o + 8, 4), pktLen);
+            BinaryPrimitives.WriteUInt32BigEndian(replyIso.Slice(o + 12, 4), 0);
         }
 
-        // Send silent 48 kHz stereo mic frames.
-        SendRetSubmit(seqnum, 0, transferLen, payload: new byte[transferLen], isoDescs: replyIso, errorCount: 0, numberOfPackets: packets);
+        // Send silent 48 kHz stereo mic frames using a reusable zeroed buffer (0 allocations).
+        if (_silentIsoInBuf.Length < transferLen)
+            _silentIsoInBuf = new byte[transferLen];
+        SendRetSubmit(seqnum, 0, transferLen, payload: _silentIsoInBuf.AsSpan(0, transferLen), isoDescs: replyIso, errorCount: 0, numberOfPackets: packets);
     }
 
     private void SendOpRepImport(NetworkStream stream)
@@ -617,42 +700,53 @@ public sealed class UsbIpServer : IDisposable
         stream.Flush();
     }
 
-    private void SendRetSubmit(uint seqnum, int status, int actualLength, byte[]? payload, byte[]? isoDescs, int errorCount = 0, int numberOfPackets = 0)
+    private void SendRetSubmit(uint seqnum, int status, int actualLength, byte[]? payload, byte[]? isoDescs, int errorCount = 0, int numberOfPackets = 0) =>
+        SendRetSubmit(seqnum, status, actualLength, payload.AsSpan(), isoDescs.AsSpan(), errorCount, numberOfPackets);
+
+    private void SendRetSubmit(uint seqnum, int status, int actualLength, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> isoDescs, int errorCount = 0, int numberOfPackets = 0)
     {
         var stream = _stream;
         if (stream == null)
             return;
 
-        int total = 48 + (payload?.Length ?? 0) + (isoDescs?.Length ?? 0);
-        var buf = new byte[total];
-        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(0, 4), RetSubmit);
-        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(4, 4), seqnum);
-        BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(20, 4), status);
-        BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(24, 4), actualLength);
-        BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(32, 4), numberOfPackets);
-        BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(36, 4), errorCount);
+        int total = 48 + payload.Length + isoDescs.Length;
+        byte[] rented = ArrayPool<byte>.Shared.Rent(total);
+        try
+        {
+            Array.Clear(rented, 0, 48);
+            BinaryPrimitives.WriteUInt32BigEndian(rented.AsSpan(0, 4), RetSubmit);
+            BinaryPrimitives.WriteUInt32BigEndian(rented.AsSpan(4, 4), seqnum);
+            BinaryPrimitives.WriteInt32BigEndian(rented.AsSpan(20, 4), status);
+            BinaryPrimitives.WriteInt32BigEndian(rented.AsSpan(24, 4), actualLength);
+            BinaryPrimitives.WriteInt32BigEndian(rented.AsSpan(32, 4), numberOfPackets);
+            BinaryPrimitives.WriteInt32BigEndian(rented.AsSpan(36, 4), errorCount);
 
-        int offset = 48;
-        if (payload != null && payload.Length > 0)
-        {
-            payload.CopyTo(buf.AsSpan(offset));
-            offset += payload.Length;
-        }
-        if (isoDescs != null && isoDescs.Length > 0)
-        {
-            isoDescs.CopyTo(buf.AsSpan(offset));
-        }
+            int offset = 48;
+            if (!payload.IsEmpty)
+            {
+                payload.CopyTo(rented.AsSpan(offset));
+                offset += payload.Length;
+            }
+            if (!isoDescs.IsEmpty)
+            {
+                isoDescs.CopyTo(rented.AsSpan(offset));
+            }
 
-        lock (_sendLock)
+            lock (_sendLock)
+            {
+                try
+                {
+                    stream.Write(rented, 0, total);
+                }
+                catch
+                {
+                    // Client disconnected
+                }
+            }
+        }
+        finally
         {
-            try
-            {
-                stream.Write(buf);
-            }
-            catch
-            {
-                // Client disconnected
-            }
+            ArrayPool<byte>.Shared.Return(rented);
         }
     }
 
@@ -662,22 +756,25 @@ public sealed class UsbIpServer : IDisposable
         if (stream == null)
             return;
 
-        var buf = new byte[48];
-        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(0, 4), RetUnlink);
-        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(4, 4), seqnum);
-        BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(20, 4), status);
         lock (_sendLock)
         {
-            try { stream.Write(buf); } catch { }
+            Array.Clear(_retUnlinkBuf, 0, 48);
+            BinaryPrimitives.WriteUInt32BigEndian(_retUnlinkBuf.AsSpan(0, 4), RetUnlink);
+            BinaryPrimitives.WriteUInt32BigEndian(_retUnlinkBuf.AsSpan(4, 4), seqnum);
+            BinaryPrimitives.WriteInt32BigEndian(_retUnlinkBuf.AsSpan(20, 4), status);
+            try { stream.Write(_retUnlinkBuf, 0, 48); } catch { }
         }
     }
 
-    private static async Task<bool> ReadExactAsync(NetworkStream stream, byte[] buffer, CancellationToken ct)
+    private static Task<bool> ReadExactAsync(NetworkStream stream, byte[] buffer, CancellationToken ct) =>
+        ReadExactAsync(stream, buffer, buffer.Length, ct);
+
+    private static async Task<bool> ReadExactAsync(NetworkStream stream, byte[] buffer, int length, CancellationToken ct)
     {
         int read = 0;
-        while (read < buffer.Length)
+        while (read < length)
         {
-            int n = await stream.ReadAsync(buffer.AsMemory(read, buffer.Length - read), ct);
+            int n = await stream.ReadAsync(buffer.AsMemory(read, length - read), ct);
             if (n <= 0)
                 return false;
             read += n;
