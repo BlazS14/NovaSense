@@ -78,6 +78,11 @@ public partial class App : System.Windows.Application
         _tray.OpenRequested += () => Dispatcher.BeginInvoke(ShowMainWindow);
         _tray.QuitRequested += () => Dispatcher.BeginInvoke(ShutdownGracefully);
         _tray.SettingsUpdatedFromTray += () => Dispatcher.BeginInvoke(() => _window?.SyncFromSettings());
+        _tray.UpdateCheckRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            ShowMainWindow();
+            _window?.TriggerManualUpdateCheck();
+        });
 
         _bridge.StatusChanged += snap => Dispatcher.BeginInvoke(() =>
         {
@@ -104,11 +109,40 @@ public partial class App : System.Windows.Application
         });
 
         _bridge.Start();
+        _window.StartStartupUpdateCheck();
 
         bool minimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase))
                          || settings.StartMinimizedToTray;
         if (!minimized)
             ShowMainWindow();
+
+        // If we just restarted from a seamless auto-update, celebrate with a brief confirmation toast
+        int updatedIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--updated-from", StringComparison.OrdinalIgnoreCase));
+        if (updatedIdx >= 0)
+        {
+            string prevVer = updatedIdx + 1 < e.Args.Length ? e.Args[updatedIdx + 1] : "";
+            string nowVer = NovaSense.Core.Diagnostics.AppUpdater.CurrentVersionString;
+            string msg = string.IsNullOrWhiteSpace(prevVer)
+                ? $"NovaSense updated to {nowVer}!"
+                : $"NovaSense seamlessly updated from {prevVer} to {nowVer}!";
+            NovaLog.Info(msg);
+            _tray?.ShowBalloon("NovaSense Updated", msg, System.Windows.Forms.ToolTipIcon.Info);
+        }
+    }
+
+    public void ShowTrayNotification(string title, string message)
+    {
+        _tray?.ShowBalloon(title, message, System.Windows.Forms.ToolTipIcon.Info);
+    }
+
+    public void ApplyStagedUpdateAndRestart(NovaSense.Core.Diagnostics.StagedAppUpdate staged)
+    {
+        bool startMin = _bridge?.Settings.StartMinimizedToTray == true && (_window == null || !_window.IsVisible);
+        string relaunchArgs = startMin ? "--minimized" : "";
+        if (NovaSense.Core.Diagnostics.AppUpdater.LaunchStagedUpdateAndRelaunch(staged, AppContext.BaseDirectory, relaunchArgs))
+        {
+            ShutdownGracefully();
+        }
     }
 
     private void ShowMainWindow()

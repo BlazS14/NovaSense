@@ -27,6 +27,9 @@ public partial class MainWindow : Window
     private bool _loading;
     private bool _allowClose;
     private bool _driverPromptChecked;
+    private bool _updateInProgress;
+    private AppUpdateInfo? _availableUpdate;
+    private StagedAppUpdate? _stagedUpdate;
     private readonly StringBuilder _logBuilder = new();
     private readonly Ellipse[] _ledDots;
 
@@ -36,6 +39,7 @@ public partial class MainWindow : Window
         _loading = true;
         InitializeComponent();
 
+        AppVersionBadgeText.Text = AppUpdater.CurrentVersionString;
         _ledDots = [LedDot0, LedDot1, LedDot2, LedDot3, LedDot4];
 
         SourceInitialized += (_, _) =>
@@ -225,6 +229,7 @@ public partial class MainWindow : Window
             RealtimeHzCheck.IsChecked = s.Realtime1000Hz;
             AutoStartCheck.IsChecked = autoStart;
             StartMinCheck.IsChecked = s.StartMinimizedToTray;
+            AutoUpdateCheck.IsChecked = s.AutoUpdateEnabled;
         }
         finally
         {
@@ -1125,6 +1130,7 @@ public partial class MainWindow : Window
         s.Realtime1000Hz = RealtimeHzCheck.IsChecked == true;
         s.LowBatteryAlert = LowBatteryAlertCheck.IsChecked == true;
         s.StartMinimizedToTray = StartMinCheck.IsChecked == true;
+        s.AutoUpdateEnabled = AutoUpdateCheck.IsChecked == true;
         s.Save();
         QuickAudioHapticsCheck.IsChecked = s.EnableAudioHaptics;
         _bridge.NotifySettingsChanged();
@@ -1162,6 +1168,195 @@ public partial class MainWindow : Window
     private void OnRunDriverSetupClick(object sender, RoutedEventArgs e)
     {
         OpenDriverSetupDialog(forceReinstall: false);
+    }
+
+    public void StartStartupUpdateCheck()
+    {
+        // Always perform a lightweight startup check (4s after launch):
+        // - If AutoUpdateEnabled is OFF (default): pop up a notification + show the 1-click Update banner/button.
+        // - If AutoUpdateEnabled is ON: seamlessly download, verify SHA-256, and apply automatically.
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(4000).ConfigureAwait(false);
+            await Dispatcher.InvokeAsync(() => _ = CheckAndHandleUpdateAsync(userInitiated: false));
+        });
+    }
+
+    public void TriggerManualUpdateCheck() => _ = CheckAndHandleUpdateAsync(userInitiated: true);
+
+    private void OnCheckUpdatesClick(object sender, RoutedEventArgs e) => _ = CheckAndHandleUpdateAsync(userInitiated: true);
+
+    private async Task CheckAndHandleUpdateAsync(bool userInitiated)
+    {
+        if (_updateInProgress)
+            return;
+
+        if (_stagedUpdate != null)
+        {
+            ApplyStagedUpdateNow(_stagedUpdate);
+            return;
+        }
+
+        _updateInProgress = true;
+        try
+        {
+            AppUpdateInfo? latest = _availableUpdate;
+
+            if (latest == null || !userInitiated)
+            {
+                if (userInitiated)
+                {
+                    SidebarUpdateBtn.IsEnabled = false;
+                    SidebarUpdateBtn.Content = "Checking for updates…";
+                }
+
+                var check = await AppUpdater.CheckForUpdateAsync();
+                if (!check.UpdateAvailable || check.Latest == null)
+                {
+                    _availableUpdate = null;
+                    if (userInitiated)
+                    {
+                        string label = !string.IsNullOrWhiteSpace(check.ErrorMessage)
+                            ? "Update Check Failed"
+                            : $"✓  Up to Date ({AppUpdater.CurrentVersionString})";
+                        SidebarUpdateBtn.Content = label;
+                        SidebarUpdateBtn.IsEnabled = true;
+                        _ = ResetUpdateButtonLabelAfterDelayAsync(4000);
+                    }
+                    else if (string.IsNullOrWhiteSpace(check.ErrorMessage))
+                    {
+                        NovaLog.Info($"Startup update check: NovaSense {AppUpdater.CurrentVersionString} is up to date.");
+                    }
+                    return;
+                }
+
+                latest = check.Latest;
+                _availableUpdate = latest;
+            }
+
+            // Default behavior on startup when AutoUpdateEnabled is OFF:
+            // Show notification popup + highlight 1-click Update button & Overview banner without auto-downloading!
+            if (!userInitiated && !_bridge.Settings.AutoUpdateEnabled)
+            {
+                NovaLog.Info($"Update available: {latest.TagName} (current {AppUpdater.CurrentVersionString}).");
+                UpdateBanner.Visibility = Visibility.Visible;
+                UpdateBannerTitleText.Text = $"NovaSense {latest.TagName} is Available!";
+                UpdateBannerDescText.Text = $"You are running {AppUpdater.CurrentVersionString}. Click Update & Restart to download, SHA-256 verify, and apply seamlessly.";
+                UpdateBannerProgress.Visibility = Visibility.Collapsed;
+                UpdateBannerActionBtn.IsEnabled = true;
+                UpdateBannerActionBtn.Content = $"Update to {latest.TagName}";
+                SidebarUpdateBtn.IsEnabled = true;
+                SidebarUpdateBtn.Style = (Style)FindResource("PrimaryButton");
+                SidebarUpdateBtn.Content = $"✦  Update to {latest.TagName}";
+
+                if (System.Windows.Application.Current is App app)
+                {
+                    app.ShowTrayNotification(
+                        $"NovaSense {latest.TagName} Available",
+                        $"A new version of NovaSense ({latest.TagName}) is ready. Click 'Update to {latest.TagName}' in the app to install.");
+                }
+                return;
+            }
+
+            NovaLog.Info($"Downloading NovaSense update {latest.TagName} (current {AppUpdater.CurrentVersionString})…");
+
+            UpdateBanner.Visibility = Visibility.Visible;
+            UpdateBannerTitleText.Text = $"Downloading NovaSense {latest.TagName}…";
+            UpdateBannerDescText.Text = "Fetching official GitHub release and verifying SHA-256 integrity.";
+            UpdateBannerProgress.Visibility = Visibility.Visible;
+            UpdateBannerProgress.IsIndeterminate = false;
+            UpdateBannerProgress.Value = 5;
+            UpdateBannerActionBtn.IsEnabled = false;
+            UpdateBannerActionBtn.Content = "Downloading…";
+            SidebarUpdateBtn.IsEnabled = false;
+            SidebarUpdateBtn.Content = $"⬇  Updating to {latest.TagName}…";
+
+            var progress = new Progress<AppUpdateProgress>(p =>
+            {
+                UpdateBannerTitleText.Text = $"Updating to NovaSense {latest.TagName}";
+                UpdateBannerDescText.Text = p.Stage;
+                UpdateBannerProgress.IsIndeterminate = p.IsIndeterminate;
+                UpdateBannerProgress.Value = Math.Clamp(p.Percent, 0, 100);
+                SidebarUpdateBtn.Content = p.IsIndeterminate
+                    ? $"⬇  Verifying {latest.TagName}…"
+                    : $"⬇  {latest.TagName} ({(int)Math.Round(p.Percent)}%)";
+            });
+
+            var staged = await AppUpdater.DownloadAndStageAsync(latest, progress);
+            _stagedUpdate = staged;
+
+            var snap = _bridge.CurrentStatus;
+            bool inActiveGame = snap.IsHapticsStreaming || snap.IsSpeakerStreaming;
+
+            // Seamless auto-apply if user clicked Update, OR if AutoUpdateEnabled is ON while not actively mid-game!
+            if (userInitiated || (_bridge.Settings.AutoUpdateEnabled && !inActiveGame))
+            {
+                UpdateBannerTitleText.Text = $"Applying NovaSense {latest.TagName}…";
+                UpdateBannerDescText.Text = staged.Sha256Verified
+                    ? "SHA-256 verified! Restarting seamlessly into the new version…"
+                    : "Verified package ready! Restarting seamlessly into the new version…";
+                UpdateBannerProgress.IsIndeterminate = true;
+                SidebarUpdateBtn.Content = $"↻  Restarting ({latest.TagName})…";
+                await Task.Delay(350);
+                ApplyStagedUpdateNow(staged);
+                return;
+            }
+
+            // Auto-update opted in while mid-game: keep staged silently & notify so gameplay is never interrupted!
+            UpdateBannerTitleText.Text = $"NovaSense {latest.TagName} Ready to Install";
+            UpdateBannerDescText.Text = staged.Sha256Verified
+                ? "Downloaded and SHA-256 verified in the background. Click Update & Restart whenever you finish your session."
+                : "Downloaded and ready in the background. Click Update & Restart whenever you finish your session.";
+            UpdateBannerProgress.Visibility = Visibility.Collapsed;
+            UpdateBannerActionBtn.IsEnabled = true;
+            UpdateBannerActionBtn.Content = $"Install {latest.TagName}";
+            SidebarUpdateBtn.IsEnabled = true;
+            SidebarUpdateBtn.Style = (Style)FindResource("PrimaryButton");
+            SidebarUpdateBtn.Content = $"✦  Install {latest.TagName}";
+            if (System.Windows.Application.Current is App app2)
+            {
+                app2.ShowTrayNotification(
+                    $"NovaSense {latest.TagName} Ready",
+                    $"Update downloaded & verified. Click 'Install {latest.TagName}' whenever you're done playing.");
+            }
+        }
+        catch (Exception ex)
+        {
+            NovaLog.Error($"Update failed: {ex.Message}");
+            UpdateBanner.Visibility = Visibility.Collapsed;
+            SidebarUpdateBtn.IsEnabled = true;
+            SidebarUpdateBtn.Content = userInitiated ? "Update Failed — Retry" : "↻  Check for Updates";
+            if (userInitiated)
+                _ = ResetUpdateButtonLabelAfterDelayAsync(5000);
+        }
+        finally
+        {
+            _updateInProgress = false;
+        }
+    }
+
+    private void ApplyStagedUpdateNow(StagedAppUpdate staged)
+    {
+        try
+        {
+            if (System.Windows.Application.Current is App app)
+                app.ApplyStagedUpdateAndRestart(staged);
+        }
+        catch (Exception ex)
+        {
+            NovaLog.Error($"Could not launch updater helper: {ex.Message}");
+            SidebarUpdateBtn.IsEnabled = true;
+            SidebarUpdateBtn.Content = $"✦  Retry {staged.Info.TagName}";
+        }
+    }
+
+    private async Task ResetUpdateButtonLabelAfterDelayAsync(int delayMs)
+    {
+        await Task.Delay(delayMs);
+        if (!_updateInProgress && _stagedUpdate == null)
+        {
+            SidebarUpdateBtn.Content = "↻  Check for Updates";
+        }
     }
 
     private void OnOpenLogsClick(object sender, RoutedEventArgs e)

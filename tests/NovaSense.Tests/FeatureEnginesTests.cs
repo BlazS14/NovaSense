@@ -484,4 +484,37 @@ public sealed class FeatureEnginesTests
         var missingBoth = new NovaSense.Core.Diagnostics.DriverHealthReport(false, "Not installed", false, "Not installed", "8.0");
         Assert.Equal("usbip-win2 and Nefarius HidHide", missingBoth.MissingSummary);
     }
+
+    [Fact]
+    public void AppUpdater_ParsesVersionsSelectsPortableZipAndVerifiesChecksums()
+    {
+        // Version parsing & comparison (never loops on equal versions)
+        Assert.True(NovaSense.Core.Diagnostics.AppUpdater.TryParseVersion("v2.0.1", out var v201));
+        Assert.True(NovaSense.Core.Diagnostics.AppUpdater.TryParseVersion("2.0.0+abc123", out var v200));
+        Assert.True(NovaSense.Core.Diagnostics.AppUpdater.TryParseVersion("v2.1", out var v210));
+        Assert.True(NovaSense.Core.Diagnostics.AppUpdater.IsNewerVersion(v201, v200));
+        Assert.True(NovaSense.Core.Diagnostics.AppUpdater.IsNewerVersion(v210, v201));
+        Assert.False(NovaSense.Core.Diagnostics.AppUpdater.IsNewerVersion(v200, v200));
+        Assert.False(NovaSense.Core.Diagnostics.AppUpdater.IsNewerVersion(v200, v201));
+
+        // Selects normal portable zip and skips any legacy standalone zip
+        var selected = NovaSense.Core.Diagnostics.AppUpdater.SelectPortableZipAsset(
+        [
+            ("NovaSense-v2.0.1-win-x64-standalone.zip", "https://example.invalid/standalone.zip"),
+            ("SHA256SUMS.txt", "https://example.invalid/SHA256SUMS.txt"),
+            ("NovaSense-v2.0.1-win-x64.zip", "https://example.invalid/portable.zip")
+        ]);
+        Assert.NotNull(selected);
+        Assert.Equal("NovaSense-v2.0.1-win-x64.zip", selected!.Value.Name);
+
+        // SHA-256 manifest parsing
+        string sums = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  NovaSense-v2.0.1-win-x64.zip\n";
+        Assert.Equal(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            NovaSense.Core.Diagnostics.AppUpdater.ParseExpectedSha256(sums, "NovaSense-v2.0.1-win-x64.zip"));
+        Assert.Null(NovaSense.Core.Diagnostics.AppUpdater.ParseExpectedSha256(sums, "other.zip"));
+
+        // AutoUpdateEnabled is OFF by default (auto-check notifies; auto-install is opt-in)
+        Assert.False(new NovaSettings().AutoUpdateEnabled);
+    }
 }

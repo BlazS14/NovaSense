@@ -42,10 +42,15 @@ jobs:
           if (-not $tag) { throw "Release tag input is required (e.g. v2.0.1)." }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+          # Stamp exact semantic version into NovaSense.exe so auto-updater never loops
+          $ver = ($tag -replace '^[vV]\.?', '') -replace '[-+].*$', ''
+          if ($ver -notmatch '^\d+\.\d+(\.\d+)?(\.\d+)?$') { $ver = "2.0.0" }
+          if (($ver -split '\.').Count -eq 2) { $ver = "$ver.0" }
+
           New-Item -ItemType Directory -Force -Path release | Out-Null
 
           # Lightweight framework-dependent portable package (~1 MB; setup-drivers.ps1 installs .NET 8 Desktop Runtime + drivers)
-          dotnet publish src/NovaSense.App/NovaSense.App.csproj -c Release -r win-x64 --no-self-contained -o stage-portable
+          dotnet publish src/NovaSense.App/NovaSense.App.csproj -c Release -r win-x64 --no-self-contained -p:Version=$ver -p:AssemblyVersion=$ver -p:FileVersion=$ver -o stage-portable
           Copy-Item setup-drivers.ps1, README.md stage-portable/ -Force
           Compress-Archive -Path stage-portable/* -DestinationPath "release/NovaSense-$tag-win-x64.zip" -Force
 

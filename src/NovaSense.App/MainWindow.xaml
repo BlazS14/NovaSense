@@ -36,7 +36,7 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="NovaSense" FontSize="17" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" />
                             <Border Background="#1B2A47" BorderBrush="#2C4473" BorderThickness="1" CornerRadius="5" Padding="5,1" Margin="7,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="v2.0" FontSize="10" FontWeight="SemiBold" Foreground="#7EB8FF" />
+                                <TextBlock x:Name="AppVersionBadgeText" Text="v2.0.0" FontSize="10" FontWeight="SemiBold" Foreground="#7EB8FF" />
                             </Border>
                         </StackPanel>
                         <TextBlock Text="Wireless USB DualSense Hub" FontSize="10.5" Foreground="{StaticResource TextMuted}" />
@@ -66,8 +66,9 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Bottom Support & Quit Bar -->
+                <!-- Bottom Update, Support & Quit Bar -->
                 <StackPanel Grid.Row="3">
+                    <Button x:Name="SidebarUpdateBtn" Content="↻  Check for Updates" Click="OnCheckUpdatesClick" Padding="10,7" Margin="0,0,0,6" ToolTip="Check GitHub Releases for a newer version of NovaSense" />
                     <Button Style="{StaticResource KofiButton}" Content="♥  Support on Ko-fi" Click="OnOpenKofiClick" Padding="10,7" Margin="0,0,0,6" ToolTip="Support NovaSense development on Ko-fi (ko-fi.com/C0S12CWDPD)" />
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -116,6 +117,43 @@
 
                     <!-- ==================== PAGE 1: OVERVIEW ==================== -->
                     <StackPanel x:Name="PageOverview" Visibility="Visible">
+                        <!-- Seamless Update Banner (Visible while downloading or when an update is ready) -->
+                        <Border x:Name="UpdateBanner"
+                                Visibility="Collapsed"
+                                Background="#132538"
+                                BorderBrush="#2C5E8A"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="16,12"
+                                Margin="0,0,0,14">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,14,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="UpdateBannerTitleText"
+                                                   Text="NovaSense Update Available"
+                                                   FontSize="13.5" FontWeight="SemiBold"
+                                                   Foreground="#7DD3FC" />
+                                        <TextBlock x:Name="UpdateBannerDescText"
+                                                   Text="Downloading and verifying the latest official GitHub release…"
+                                                   FontSize="12" Foreground="#CBE4F9"
+                                                   TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1"
+                                            x:Name="UpdateBannerActionBtn"
+                                            Style="{StaticResource PrimaryButton}"
+                                            Content="Update &amp; Restart"
+                                            Click="OnCheckUpdatesClick"
+                                            VerticalAlignment="Center"
+                                            Padding="14,7" />
+                                </Grid>
+                                <ProgressBar x:Name="UpdateBannerProgress" Minimum="0" Maximum="100" Value="0" Height="6" Margin="0,10,0,0" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
+
                         <!-- Missing / Pending Reboot Driver Banner -->
                         <Border x:Name="MissingDriversBanner"
                                 Visibility="Collapsed"
@@ -971,6 +1009,7 @@
                                     <CheckBox x:Name="RealtimeHzCheck" Content="Request 1000 Hz Virtual USB Polling (reconnect)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="AutoStartCheck" Content="Start Automatically with Windows" Checked="OnAutoStartChanged" Unchecked="OnAutoStartChanged" />
                                     <CheckBox x:Name="StartMinCheck" Content="Always Start Minimized to Tray" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+                                    <CheckBox x:Name="AutoUpdateCheck" Content="Seamless Auto-Update (installs automatically instead of notifying)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                 </StackPanel>
                             </Border>
                         </Grid>

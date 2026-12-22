@@ -20,6 +20,7 @@ public sealed class TrayController : IDisposable
     public event Action? OpenRequested;
     public event Action? QuitRequested;
     public event Action? SettingsUpdatedFromTray;
+    public event Action? UpdateCheckRequested;
 
     public TrayController(NovaBridgeController bridge)
     {
@@ -106,6 +107,10 @@ public sealed class TrayController : IDisposable
         openItem.Font = new Font(openItem.Font, FontStyle.Bold);
         openItem.Click += (_, _) => OpenRequested?.Invoke();
         menu.Items.Add(openItem);
+
+        var updateItem = new ToolStripMenuItem("Check for Updates");
+        updateItem.Click += (_, _) => UpdateCheckRequested?.Invoke();
+        menu.Items.Add(updateItem);
 
         var kofiItem = new ToolStripMenuItem("Support NovaSense on Ko-fi");
         kofiItem.Click += (_, _) =>
