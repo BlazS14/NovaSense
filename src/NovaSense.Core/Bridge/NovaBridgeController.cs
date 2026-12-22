@@ -557,9 +557,23 @@ public sealed class NovaBridgeController : IDisposable
         private volatile byte _activeB = 255;
         private volatile byte _activePlayerLedMask;
         private volatile byte _activePlayerLedBrightness;
+        private static readonly HashSet<string> DesktopNonGameProcesses = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "novasense", "explorer", "shellexperiencehost", "searchhost", "startmenuexperiencehost",
+            "applicationframehost", "systemsettings", "lockapp",
+            "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc",
+            "discord", "slack", "teams", "ms-teams", "telegram", "whatsapp", "spotify",
+            "code", "antigravity", "cursor", "devenv", "rider64", "notepad", "notepad++",
+            "windowsterminal", "powershell", "pwsh", "cmd", "taskmgr", "mmc", "regedit"
+        };
+
+        private static bool IsDesktopAppForeground(string fgProcess) =>
+            string.IsNullOrEmpty(fgProcess) || DesktopNonGameProcesses.Contains(fgProcess);
+
         private int _lastSentPlayerLedMask = -1;
-        private int _lastSentPlayerLedBrightness = -1;
-        private long _lastPlayerLedSyncTicks;
+        private long _btUnlockedAtTicks;
+        private bool _postUnlockLedSynced;
+        private int _lastLoggedBatByte = -1;
 
         private DualSenseInputState _latestState = new() { BatteryPercent = 50 };
         private int _initialBatteryPercent = -1;
@@ -567,7 +581,6 @@ public sealed class NovaBridgeController : IDisposable
         private bool _lowBatteryWarned;
         private bool _loggedFirstGameReport;
         private bool _wasNovaSenseForeground;
-        private int _lastLoggedChargeStatus = -1;
         private UsbIpServer? _usbServer;
 
         public int SlotIndex { get; }
@@ -748,11 +761,11 @@ public sealed class NovaBridgeController : IDisposable
             _activeG = initialLight.G;
             _activeB = initialLight.B;
             _activePlayerLedMask = initialLight.PlayerLedMask;
-            _activePlayerLedBrightness = initialLight.PlayerLedBrightness;
-            // Force a post-unlock re-assertion once the DualSense finishes its ~200ms BT pairing settle!
-            _lastSentPlayerLedMask = -1;
-            _lastSentPlayerLedBrightness = -1;
-            _lastPlayerLedSyncTicks = Environment.TickCount64 - 1600;
+            _activePlayerLedBrightness = 0;
+            // Re-assert player LEDs once ~500ms after BT 0x32 unlock settles so firmware never stays on 1 default LED
+            _lastSentPlayerLedMask = initialLight.PlayerLedMask;
+            _btUnlockedAtTicks = Environment.TickCount64;
+            _postUnlockLedSynced = false;
             var (initHwR, initHwG, initHwB) = LightbarEngine.CalibrateForHardwareLed(
                 initialLight.R, initialLight.G, initialLight.B, initialLight.OverrideGame && effStart.LightbarColorCalibration);
 
@@ -766,9 +779,10 @@ public sealed class NovaBridgeController : IDisposable
                 initHwR, initHwG, initHwB, initialLight.PlayerLedMask,
                 applyCustomLights: true, unlockLightbarSetup: true,
                 muteLedMode: _shortcuts.GetDesiredMuteLedMode(effStart),
-                playerLedBrightness: initialLight.PlayerLedBrightness,
+                playerLedBrightness: 0,
                 updatePlayerLeds: true,
-                updatePlayerLedBrightness: true));
+                updatePlayerLedBrightness: false,
+                instantPlayerLeds: false));
 
             // Staggered phase offset per controller slot (0, 4, 8, 12, 16 ms) prevents multi-pad L2CAP collisions.
             int slotPhaseOffsetMs = SlotIndex * 4;
@@ -800,13 +814,12 @@ public sealed class NovaBridgeController : IDisposable
                     bool useCompact33 = preferCompact33 && !speakerActive;
                     _usingCompact33 = useCompact33;
 
-                    bool isNovaSenseForeground = string.Equals(
-                        _owner._profiles.CurrentForegroundProcess,
-                        "novasense",
-                        StringComparison.OrdinalIgnoreCase);
-                    if (isNovaSenseForeground != _wasNovaSenseForeground)
+                    // Don't let a backgrounded game hijack your lightbar color or triggers while you're in NovaSense,
+                    // Desktop, Browsers, Discord, or other desktop apps — yield automatically when focused in-game!
+                    bool isDesktopForeground = IsDesktopAppForeground(_owner._profiles.CurrentForegroundProcess);
+                    if (isDesktopForeground != _wasNovaSenseForeground)
                     {
-                        _wasNovaSenseForeground = isNovaSenseForeground;
+                        _wasNovaSenseForeground = isDesktopForeground;
                         _stateDirty = true;
                     }
 
@@ -814,7 +827,7 @@ public sealed class NovaBridgeController : IDisposable
                     bool animatedLight = eff.LightbarMode is LightbarMode.Breathing or LightbarMode.Rainbow
                         or LightbarMode.BatteryGradient or LightbarMode.AudioReactive;
                     bool chargingLedBreath = eff.PlayerLedMode == PlayerLedMode.BatteryBar && curSnapForRate.IsCharging;
-                    int lightInterval = animatedLight ? 25 : chargingLedBreath ? 180 : 450;
+                    int lightInterval = animatedLight ? 25 : chargingLedBreath ? 250 : 450;
 
                     if (_stateDirty || (now - lastLightPushTicks) >= lightInterval)
                     {
@@ -827,30 +840,27 @@ public sealed class NovaBridgeController : IDisposable
                             copy47 = (byte[])_lastGameUsbPayload47.Clone();
                         }
 
-                        _triggers.ApplyToPayload(copy47, eff, forcePreview: isNovaSenseForeground);
+                        _triggers.ApplyToPayload(copy47, eff, forcePreview: isDesktopForeground);
                         var snapState = Volatile.Read(ref _latestState);
                         var light = _lightbar.Compute(
                             eff, snapState.BatteryPercent, snapState.IsCharging,
                             playerSlotIndex: SlotIndex, audioEnergy: _audio.CombinedEnergy,
-                            forcePreview: isNovaSenseForeground);
+                            forcePreview: isDesktopForeground);
 
                         _activeR = light.R;
                         _activeG = light.G;
                         _activeB = light.B;
                         _activePlayerLedMask = light.PlayerLedMask;
-                        _activePlayerLedBrightness = light.PlayerLedBrightness;
+                        _activePlayerLedBrightness = 0;
 
+                        bool postUnlockSync = !_postUnlockLedSynced && (now - _btUnlockedAtTicks) >= 500;
                         bool playerLedsChanged = light.PlayerLedMask != _lastSentPlayerLedMask;
-                        bool playerBrightChanged = light.PlayerLedBrightness != _lastSentPlayerLedBrightness;
-                        bool playerLedHeartbeat = (now - _lastPlayerLedSyncTicks) >= 2000;
-                        bool sendPlayerLeds = playerLedsChanged || playerBrightChanged || playerLedHeartbeat;
+                        bool sendPlayerLeds = playerLedsChanged || postUnlockSync;
                         if (sendPlayerLeds)
                         {
                             _lastSentPlayerLedMask = light.PlayerLedMask;
-                            _lastPlayerLedSyncTicks = now;
+                            if (postUnlockSync) _postUnlockLedSynced = true;
                         }
-                        if (playerBrightChanged)
-                            _lastSentPlayerLedBrightness = light.PlayerLedBrightness;
 
                         var (hwR, hwG, hwB) = LightbarEngine.CalibrateForHardwareLed(
                             light.R, light.G, light.B, light.OverrideGame && eff.LightbarColorCalibration);
@@ -860,10 +870,10 @@ public sealed class NovaBridgeController : IDisposable
                             hwR, hwG, hwB, light.PlayerLedMask,
                             applyCustomLights: true,
                             muteLedMode: _shortcuts.GetDesiredMuteLedMode(eff),
-                            playerLedBrightness: light.PlayerLedBrightness,
+                            playerLedBrightness: 0,
                             updatePlayerLeds: sendPlayerLeds,
-                            updatePlayerLedBrightness: playerBrightChanged || playerLedHeartbeat,
-                            instantPlayerLeds: true);
+                            updatePlayerLedBrightness: false,
+                            instantPlayerLeds: false);
                         _bt.WriteReport(pkt31);
                     }
 
@@ -915,10 +925,10 @@ public sealed class NovaBridgeController : IDisposable
                         continue;
 
                     Volatile.Write(ref _latestState, parsed);
-                    int chargeStatus = (parsed.BatteryRawStatusByte >> 4) & 0x0F;
-                    if (chargeStatus != _lastLoggedChargeStatus)
+                    if (parsed.BatteryRawStatusByte != _lastLoggedBatByte)
                     {
-                        _lastLoggedChargeStatus = chargeStatus;
+                        _lastLoggedBatByte = parsed.BatteryRawStatusByte;
+                        int chargeStatus = (parsed.BatteryRawStatusByte >> 4) & 0x0F;
                         NovaLog.Info($"[P{SlotIndex + 1}] Battery telemetry: {parsed.BatteryPercent}% (raw=0x{parsed.BatteryRawStatusByte:X2}, status=0x{chargeStatus:X}, level={parsed.BatteryRawLevel})");
                     }
                     if (_initialBatteryPercent < 0 || parsed.IsCharging)

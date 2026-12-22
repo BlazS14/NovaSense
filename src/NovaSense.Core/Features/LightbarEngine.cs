@@ -129,15 +129,17 @@ public sealed class LightbarEngine
             }
         }
 
-        // Smooth hardware-faded breathing for the 5-LED Battery Bar while actively charging:
-        // Steps calmly across DualSense's built-in High(0) -> Med(1) -> Low(2) -> Med(1) dimmer every 800ms (3.2s cycle).
-        byte playerLedBrightness = (!yieldedPlayerLeds && settings.PlayerLedMode == PlayerLedMode.BatteryBar && isCharging)
-            ? ComputeChargingPlayerLedBrightness(t)
-            : (byte)0;
+        // Smooth hardware-faded charging breath for the 5-LED Battery Bar while actively charging:
+        // Uses Sony's built-in LED fade (player_leds bit 0x20 = 0) with strictly symmetrical masks,
+        // pulsing the next charging segment cleanly every 1.25s without touching valid_flag2/led_brightness!
+        if (!yieldedPlayerLeds && settings.PlayerLedMode == PlayerLedMode.BatteryBar && isCharging)
+        {
+            finalPlayerLeds = ComputeChargingBatteryBarMask(batteryPercent, t);
+        }
 
         if (yieldColor)
         {
-            return new LightOutput(gameR, gameG, gameB, finalPlayerLeds, false, playerLedBrightness);
+            return new LightOutput(gameR, gameG, gameB, finalPlayerLeds, false, 0);
         }
 
         double brightness = Math.Clamp(settings.LightbarBrightness / 100.0, 0.0, 1.0);
@@ -215,23 +217,24 @@ public sealed class LightbarEngine
                 break;
         }
 
-        return new LightOutput(r, g, b, finalPlayerLeds, true, playerLedBrightness);
+        return new LightOutput(r, g, b, finalPlayerLeds, true, 0);
     }
 
     /// <summary>
-    /// Returns DualSense hardware player-LED dimmer level (0=High, 1=Medium, 2=Low)
-    /// for a calm 3.2-second breathing cycle (800 ms per step: High -> Med -> Low -> Med).
+    /// Computes a strictly symmetrical, firmware-0282+-safe charging animation mask for the 5-LED Battery Bar.
+    /// Alternates smoothly every 1.25s using DualSense's native hardware LED fader (never toggling valid_flag2).
+    /// Example at 75%: 4 outer LEDs (0x1B) stay solid while the center 5th LED (0x1F) smoothly breathes in and out.
     /// </summary>
-    public static byte ComputeChargingPlayerLedBrightness(double elapsedSeconds)
+    public static byte ComputeChargingBatteryBarMask(int batteryPercent, double elapsedSeconds)
     {
-        int phase = (int)Math.Floor((elapsedSeconds % 3.2) / 0.8);
-        if (phase < 0) phase = (phase % 4 + 4) % 4;
-        return phase switch
+        bool highPhase = (((int)Math.Floor(elapsedSeconds / 1.25)) & 1) == 1;
+        return batteryPercent switch
         {
-            0 => 0, // High (100%)
-            1 => 1, // Medium (~55%)
-            2 => 2, // Low (~20%)
-            _ => 1  // Medium (~55%)
+            <= 20 => highPhase ? (byte)0x04 : (byte)0x00, // 0 <-> 1 LED
+            <= 40 => highPhase ? (byte)0x0A : (byte)0x04, // 1 <-> 2 LEDs
+            <= 60 => highPhase ? (byte)0x0E : (byte)0x0A, // 2 <-> 3 LEDs
+            <= 80 => highPhase ? (byte)0x1F : (byte)0x1B, // 4 <-> 5 LEDs (center LED breathes!)
+            _ => highPhase ? (byte)0x1F : (byte)0x1B      // 4 <-> 5 LEDs while topping off
         };
     }
 

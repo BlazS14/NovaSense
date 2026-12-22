@@ -148,7 +148,7 @@ public sealed class ProtocolTests
         Assert.Equal(0, pkt[3 + 3]);
         Assert.Equal(0x14, pkt[3 + 1] & 0x1C); // 0x04 RGB + 0x10 Player LEDs set, 0x08 reset cleared
         Assert.Equal(0x00, pkt[3 + 42]);       // LED brightness high
-        Assert.Equal(0x27, pkt[3 + 43]);       // Player LEDs (0x07 | 0x20 instant bit prevents fade-restart flicker)
+        Assert.Equal(0x07, pkt[3 + 43]);       // Player LEDs (bit 0x20 = 0 enables smooth hardware fade)
         Assert.Equal(10, pkt[3 + 44]);         // R
         Assert.Equal(20, pkt[3 + 45]);         // G
         Assert.Equal(30, pkt[3 + 46]);         // B
@@ -257,21 +257,20 @@ public sealed class ProtocolTests
         Assert.True(yieldedLedsOnly.OverrideGame);
         Assert.Equal((byte)0x0A, yieldedLedsOnly.PlayerLedMask);
 
-        // BatteryBar charging breathes calmly across hardware dimmer levels 0 -> 1 -> 2 -> 1
-        Assert.Equal((byte)0, LightbarEngine.ComputeChargingPlayerLedBrightness(0.2));
-        Assert.Equal((byte)1, LightbarEngine.ComputeChargingPlayerLedBrightness(1.0));
-        Assert.Equal((byte)2, LightbarEngine.ComputeChargingPlayerLedBrightness(1.8));
-        Assert.Equal((byte)1, LightbarEngine.ComputeChargingPlayerLedBrightness(2.6));
+        // BatteryBar charging breathes the next charging segment smoothly every 1.25s with symmetrical masks
+        Assert.Equal((byte)0x1B, LightbarEngine.ComputeChargingBatteryBarMask(75, 0.2));
+        Assert.Equal((byte)0x1F, LightbarEngine.ComputeChargingBatteryBarMask(75, 1.5));
+        Assert.Equal((byte)0x04, LightbarEngine.ComputeChargingBatteryBarMask(35, 0.2));
+        Assert.Equal((byte)0x0A, LightbarEngine.ComputeChargingBatteryBarMask(35, 1.5));
 
-        // Unchanged player LEDs clear flag 0x10 so 60 Hz game traffic never flickers the 5-LED strip!
+        // Unchanged player LEDs clear flag 0x10 and valid_flag2 bit 0x01 so 60 Hz game traffic never flickers LEDs!
         byte seq = 1;
         var noFlickerPkt = DualSenseBtPackets.BuildBt31StateReport(
             new byte[47] { 0, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
             ref seq, false, false, false, 255, 0, 0, 0x1B, applyCustomLights: true,
-            playerLedBrightness: 1, updatePlayerLeds: false, updatePlayerLedBrightness: true);
-        Assert.Equal(0x00, noFlickerPkt[3 + 1] & 0x10); // 0x10 cleared when mask unchanged!
-        Assert.Equal(0x01, noFlickerPkt[3 + 38] & 0x01); // 0x01 set to smoothly fade brightness!
-        Assert.Equal((byte)1, noFlickerPkt[3 + 42]);
+            playerLedBrightness: 0, updatePlayerLeds: false, updatePlayerLedBrightness: false);
+        Assert.Equal(0x00, noFlickerPkt[3 + 1] & 0x10);  // 0x10 cleared when mask unchanged!
+        Assert.Equal(0x00, noFlickerPkt[3 + 38] & 0x01); // 0x01 never toggled!
     }
 
     [Fact]

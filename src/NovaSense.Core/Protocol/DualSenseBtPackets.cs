@@ -72,7 +72,7 @@ public static class DualSenseBtPackets
         byte playerLedBrightness = 0,
         bool updatePlayerLeds = true,
         bool updatePlayerLedBrightness = false,
-        bool instantPlayerLeds = true)
+        bool instantPlayerLeds = false)
     {
         var pkt = new byte[BtStateReportLength];
         pkt[0] = 0x31;
