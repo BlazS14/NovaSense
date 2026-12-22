@@ -219,10 +219,10 @@ public sealed class ProtocolTests
         Assert.Equal(547, pkt.Length);
         Assert.Equal(0x39, pkt[0]);
         Assert.Equal(0xFE, pkt[4]);
-        Assert.Equal(0xFF, pkt[5]); // Full 100% hardware audio/haptics gain
-        Assert.Equal(0xFF, pkt[6]);
-        Assert.Equal(0xFF, pkt[7]);
-        Assert.Equal(0xFF, pkt[8]);
+        Assert.Equal(0x80, pkt[5]); // Hardware-verified DualSense BT DSP unity gain (0x80)
+        Assert.Equal(0x80, pkt[6]);
+        Assert.Equal(0x80, pkt[7]);
+        Assert.Equal(0x80, pkt[8]);
         Assert.Equal(0xD2, pkt[10]);
         Assert.Equal(0x40, pkt[11]);
         Assert.Equal(0xD3, pkt[140]);

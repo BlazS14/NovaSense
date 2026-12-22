@@ -77,7 +77,8 @@ public static class DualSenseBtPackets
         byte playerLedBrightness = 0,
         bool updatePlayerLeds = true,
         bool updatePlayerLedBrightness = false,
-        bool instantPlayerLeds = false)
+        bool instantPlayerLeds = false,
+        bool unlockAudioPower = true)
     {
         var pkt = new byte[BtStateReportLength];
         pkt[0] = 0x31;
@@ -88,11 +89,19 @@ public static class DualSenseBtPackets
         usbPayload47[..copyLen].CopyTo(pkt.AsSpan(3));
 
         // Ensure payload offsets match DualSense state struct starting at pkt[3]:
-        // Always keep full 100% actuator power (0 dB attenuation), hardware haptics LPF enabled,
-        // and haptics/audio unmuted so Bluetooth firmware never silently dampens impacts!
-        pkt[3 + 1] |= 0x62; // valid_flag1: POWER_SAVE_CONTROL (0x02) | HAPTICS_LPF (0x20) | VIBRATION_ATTENUATION (0x40)
-        pkt[3 + 9] &= unchecked((byte)~0x8C); // Clear HAPTICS(0x04) | AUDIO(0x08) | HAPTICS_MUTE(0x80)
-        pkt[3 + 36] = 0x00; // reduce_motor_power: 0 = full 100% rumble/haptics & trigger strength
+        // Assert power-save / haptics LPF / 0 dB motor attenuation on unlock & stream transitions,
+        // NOT on every mid-stream trigger/LED update (re-sending POWER_SAVE_CONTROL mid-stream can glitch 0x39 audio!).
+        if (unlockAudioPower || unlockLightbarSetup)
+        {
+            pkt[3 + 1] |= 0x62; // valid_flag1: POWER_SAVE_CONTROL (0x02) | HAPTICS_LPF (0x20) | VIBRATION_ATTENUATION (0x40)
+            pkt[3 + 9] &= unchecked((byte)~0x8C); // Clear HAPTICS(0x04) | AUDIO(0x08) | HAPTICS_MUTE(0x80)
+            pkt[3 + 36] = 0x00; // reduce_motor_power: 0 = full 100% rumble/haptics & trigger strength
+        }
+        else
+        {
+            // Never let a game's raw 0x02 payload re-enable power_save mute or motor attenuation mid-stream
+            pkt[3 + 1] &= unchecked((byte)~0x42);
+        }
 
         if (hapticsStreaming)
         {
@@ -170,7 +179,7 @@ public static class DualSenseBtPackets
         ref byte sequence,
         ref byte blockCounter,
         ReadOnlySpan<sbyte> haptics128,
-        byte audioGain = 0xFF)
+        byte audioGain = 0x80)
     {
         var pkt = new byte[BtCompactHaptics33Length];
         pkt[0] = 0x33;
@@ -208,7 +217,7 @@ public static class DualSenseBtPackets
         ReadOnlySpan<byte> opusFrame2,
         bool speakerActive,
         bool headphonesPlugged,
-        byte audioGain = 0xFF)
+        byte audioGain = 0x80)
     {
         var pkt = new byte[BtAudio39Length];
         pkt[0] = 0x39;

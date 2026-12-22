@@ -754,6 +754,14 @@ public sealed class NovaBridgeController : IDisposable
         private bool _wasNovaSenseForeground;
         private bool _wasHapticsStreaming;
         private bool _wasSpeakerActive;
+        private int _diagUrbCount;
+        private int _diagTx39Count;
+        private int _diagTx31Count;
+        private float _diagMaxHapL;
+        private float _diagMaxHapR;
+        private float _diagMaxSpkL;
+        private float _diagMaxSpkR;
+        private long _diagWindowStartTicks;
         private UsbIpServer? _usbServer;
         private volatile ushort _activeVirtualPid;
         private volatile bool _isSpoofingEdge;
@@ -928,9 +936,25 @@ public sealed class NovaBridgeController : IDisposable
                 {
                     int copyBytes = Math.Min(raw.Length - 1, 47);
                     bool logFirst = false;
+                    bool stateChanged = false;
                     byte f0, f1;
                     lock (_usbPayloadLock)
                     {
+                        var incoming = raw.AsSpan(1, copyBytes);
+                        // Diff incoming 0x02 against previous payload so 60-250 Hz no-op game heartbeats
+                        // NEVER spam 0x31 BT reports over an active 47 Hz 0x39 HD haptics stream!
+                        bool triggersChanged = copyBytes >= 32 && !incoming.Slice(10, 22).SequenceEqual(_lastGameUsbPayload47.AsSpan(10, 22));
+                        bool lightsChanged = copyBytes >= 47 && (
+                            ((incoming[1] & 0x04) != 0 && !incoming.Slice(44, 3).SequenceEqual(_lastGameUsbPayload47.AsSpan(44, 3))) ||
+                            ((incoming[1] & 0x10) != 0 && incoming[43] != _lastGameUsbPayload47[43]));
+                        bool rumbleChanged = (incoming[0] & 0x03) != (_lastGameUsbPayload47[0] & 0x03)
+                            || incoming[2] != _lastGameUsbPayload47[2]
+                            || incoming[3] != _lastGameUsbPayload47[3]
+                            || (copyBytes >= 39 && (incoming[38] & 0x04) != (_lastGameUsbPayload47[38] & 0x04));
+                        bool muteChanged = (incoming[1] & 0x01) != 0 && incoming[8] != _lastGameUsbPayload47[8];
+
+                        stateChanged = triggersChanged || lightsChanged || muteChanged || (rumbleChanged && !_audio.IsAudioActive);
+
                         Array.Copy(raw, 1, _lastGameUsbPayload47, 0, copyBytes);
                         f0 = _lastGameUsbPayload47[0];
                         f1 = _lastGameUsbPayload47[1];
@@ -953,11 +977,13 @@ public sealed class NovaBridgeController : IDisposable
                         {
                             _loggedFirstGameReport = true;
                             logFirst = true;
+                            stateChanged = true;
                         }
                     }
                     if (logFirst)
                         NovaLog.Info($"[P{SlotIndex + 1}] Received first game USB 0x02 output report ({raw.Length}B, flags0=0x{f0:X2}, flags1=0x{f1:X2}).");
-                    _stateDirty = true;
+                    if (stateChanged)
+                        _stateDirty = true;
                 }
             };
             _usbServer.IsoAudioOutSegmentReceived += (buf, len) =>
@@ -965,15 +991,24 @@ public sealed class NovaBridgeController : IDisposable
                 if (_owner._settings.EnableAudioHaptics)
                 {
                     _audio.PushInterleaved4ChPcm(buf.AsSpan(0, len));
+                    Interlocked.Increment(ref _diagUrbCount);
+                    float hl = _audio.HapticsPeakLeft, hr = _audio.HapticsPeakRight;
+                    float sl = _audio.SpeakerPeakLeft, sr = _audio.SpeakerPeakRight;
+                    if (hl > _diagMaxHapL) _diagMaxHapL = hl;
+                    if (hr > _diagMaxHapR) _diagMaxHapR = hr;
+                    if (sl > _diagMaxSpkL) _diagMaxSpkL = sl;
+                    if (sr > _diagMaxSpkR) _diagMaxSpkR = sr;
+
                     if (!_loggedFirstIsoAudio && _audio.IsAudioActive)
                     {
                         _loggedFirstIsoAudio = true;
-                        NovaLog.Info($"[P{SlotIndex + 1}] First USB 4ch HD haptics/speaker stream active ({len}B/URB, hapPeak={_audio.HapticsPeakLeft:0.00}/{_audio.HapticsPeakRight:0.00}, spkPeak={_audio.SpeakerPeakLeft:0.00}/{_audio.SpeakerPeakRight:0.00}).");
+                        _diagWindowStartTicks = Environment.TickCount64;
+                        NovaLog.Info($"[P{SlotIndex + 1}] First USB 4ch HD haptics/speaker stream active ({len}B/URB, hapPeak={hl:0.00}/{hr:0.00}, spkPeak={sl:0.00}/{sr:0.00}).");
                     }
-                    else if (!_loggedFirstStrongHap && (_audio.HapticsPeakLeft >= 0.05f || _audio.HapticsPeakRight >= 0.05f || _audio.SpeakerPeakLeft >= 0.05f || _audio.SpeakerPeakRight >= 0.05f))
+                    else if (!_loggedFirstStrongHap && (hl >= 0.05f || hr >= 0.05f || sl >= 0.05f || sr >= 0.05f))
                     {
                         _loggedFirstStrongHap = true;
-                        NovaLog.Info($"[P{SlotIndex + 1}] Strong USB 4ch haptics/speaker detected (hapPeak={_audio.HapticsPeakLeft:0.00}/{_audio.HapticsPeakRight:0.00}, spkPeak={_audio.SpeakerPeakLeft:0.00}/{_audio.SpeakerPeakRight:0.00}).");
+                        NovaLog.Info($"[P{SlotIndex + 1}] Strong USB 4ch haptics/speaker detected (hapPeak={hl:0.00}/{hr:0.00}, spkPeak={sl:0.00}/{sr:0.00}).");
                     }
                 }
             };
@@ -1093,7 +1128,8 @@ public sealed class NovaBridgeController : IDisposable
 
                     // Immediately push a 0x31 state report whenever haptics/speaker transitions ON or OFF so the
                     // DualSense voice-coil DSP unmutes BEFORE the very first 0x39 packet (zero 450 ms blind window)!
-                    if (hapticsStreaming != _wasHapticsStreaming || speakerActive != _wasSpeakerActive)
+                    bool audioStateTransition = hapticsStreaming != _wasHapticsStreaming || speakerActive != _wasSpeakerActive;
+                    if (audioStateTransition)
                     {
                         _wasHapticsStreaming = hapticsStreaming;
                         _wasSpeakerActive = speakerActive;
@@ -1111,9 +1147,12 @@ public sealed class NovaBridgeController : IDisposable
 
                     var curSnapForRate = Volatile.Read(ref _latestState);
                     bool animatedLight = eff.LightbarMode is LightbarMode.Breathing or LightbarMode.Rainbow
-                        or LightbarMode.BatteryGradient or LightbarMode.AudioReactive;
+                        or LightbarMode.AudioReactive;
                     bool chargingLedBreath = eff.PlayerLedMode == PlayerLedMode.BatteryBar && curSnapForRate.IsCharging;
-                    int lightInterval = animatedLight ? 25 : chargingLedBreath ? 250 : 450;
+                    // Keep Bluetooth airtime dedicated to 0x39 HD haptics while streaming: no 40 Hz or 450 ms no-op 0x31 spam!
+                    int lightInterval = hapticsStreaming
+                        ? (animatedLight ? 120 : chargingLedBreath ? 500 : 1500)
+                        : (animatedLight ? 35 : chargingLedBreath ? 250 : 450);
 
                     if (_stateDirty || (now - lastLightPushTicks) >= lightInterval)
                     {
@@ -1154,6 +1193,7 @@ public sealed class NovaBridgeController : IDisposable
 
                         // Use smooth hardware fade (instant=false) when the LED count actually changes,
                         // and instant=true (bit 0x20) on unchanged steady/post-plug resyncs so already-lit LEDs never flicker!
+                        // Only assert POWER_SAVE_CONTROL unlock on stream transitions (never mid-stream where it can glitch 0x39!).
                         var pkt31 = DualSenseBtPackets.BuildBt31StateReport(
                             copy47, ref btSeq, hapticsStreaming, speakerActive, snapState.HeadphonesPlugged,
                             hwR, hwG, hwB, light.PlayerLedMask,
@@ -1162,8 +1202,10 @@ public sealed class NovaBridgeController : IDisposable
                             playerLedBrightness: 0,
                             updatePlayerLeds: sendPlayerLeds,
                             updatePlayerLedBrightness: false,
-                            instantPlayerLeds: !playerLedsChanged);
+                            instantPlayerLeds: !playerLedsChanged,
+                            unlockAudioPower: audioStateTransition || !hapticsStreaming);
                         _bt.WriteReport(pkt31);
+                        Interlocked.Increment(ref _diagTx31Count);
                     }
 
                     if (hapticsStreaming &&
@@ -1177,6 +1219,19 @@ public sealed class NovaBridgeController : IDisposable
                                 ref btSeq, ref blockCounter, haptics128, opus1, opus2,
                                 sendSpeaker, snapState.HeadphonesPlugged);
                         _bt.WriteReport(audioPkt);
+                        Interlocked.Increment(ref _diagTx39Count);
+
+                        if (_diagWindowStartTicks > 0 && (now - _diagWindowStartTicks) >= 10000)
+                        {
+                            int urbs = Interlocked.Exchange(ref _diagUrbCount, 0);
+                            int tx39 = Interlocked.Exchange(ref _diagTx39Count, 0);
+                            int tx31 = Interlocked.Exchange(ref _diagTx31Count, 0);
+                            float mhl = _diagMaxHapL, mhr = _diagMaxHapR, msl = _diagMaxSpkL, msr = _diagMaxSpkR;
+                            _diagMaxHapL = _diagMaxHapR = _diagMaxSpkL = _diagMaxSpkR = 0;
+                            _diagWindowStartTicks = now;
+                            if (tx39 > 0)
+                                NovaLog.Info($"[P{SlotIndex + 1}] Haptics 10s stats: urbs={urbs}, tx39={tx39}, tx31={tx31}, maxHap={mhl:0.00}/{mhr:0.00}, maxSpk={msl:0.00}/{msr:0.00}");
+                        }
 
                         nextSendMs += twoBlockMs;
                         double sleepMs = nextSendMs - sw.Elapsed.TotalMilliseconds;
