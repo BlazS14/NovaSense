@@ -1,0 +1,261 @@
+using System.Buffers.Binary;
+using NovaSense.Core.Config;
+
+namespace NovaSense.Core.Protocol;
+
+public readonly record struct TouchPoint(bool Active, byte Id, ushort X, ushort Y);
+
+public sealed record DualSenseInputState
+{
+    public const ushort TouchpadMaxX = 1919;
+    public const ushort TouchpadMaxY = 1079;
+
+    public byte LeftStickX { get; init; } = 128;
+    public byte LeftStickY { get; init; } = 128;
+    public byte RightStickX { get; init; } = 128;
+    public byte RightStickY { get; init; } = 128;
+    public byte LeftTrigger { get; init; }
+    public byte RightTrigger { get; init; }
+
+    // D-Pad (hat switch 0..7, 8 = neutral)
+    public byte DpadHat { get; init; } = 8;
+    public bool DpadUp => DpadHat is 0 or 1 or 7;
+    public bool DpadRight => DpadHat is 1 or 2 or 3;
+    public bool DpadDown => DpadHat is 3 or 4 or 5;
+    public bool DpadLeft => DpadHat is 5 or 6 or 7;
+
+    // Face & Shoulder Buttons
+    public bool Square { get; init; }
+    public bool Cross { get; init; }
+    public bool Circle { get; init; }
+    public bool Triangle { get; init; }
+    public bool L1 { get; init; }
+    public bool R1 { get; init; }
+    public bool L2Digital { get; init; }
+    public bool R2Digital { get; init; }
+    public bool Create { get; init; }
+    public bool Options { get; init; }
+    public bool L3 { get; init; }
+    public bool R3 { get; init; }
+
+    public bool PsButton { get; init; }
+    public bool TouchpadButton { get; init; }
+    public bool MuteButton { get; init; }
+
+    // 6-Axis IMU (signed 16-bit LE)
+    public short GyroX { get; init; }  // Pitch
+    public short GyroY { get; init; }  // Yaw
+    public short GyroZ { get; init; }  // Roll
+    public short AccelX { get; init; }
+    public short AccelY { get; init; }
+    public short AccelZ { get; init; }
+
+    public TouchPoint Touch0 { get; init; } = new(false, 0, 0, 0);
+    public TouchPoint Touch1 { get; init; } = new(false, 0, 0, 0);
+
+    public int BatteryRawLevel { get; init; }
+    public int BatteryPercent { get; init; }
+    public bool IsCharging { get; init; }
+    public bool IsBatteryFull { get; init; }
+    public bool HeadphonesPlugged { get; init; }
+
+    public bool HasAnyUserActivity()
+    {
+        if (DpadHat != 8 || Square || Cross || Circle || Triangle ||
+            L1 || R1 || L2Digital || R2Digital || Create || Options ||
+            L3 || R3 || PsButton || TouchpadButton || MuteButton ||
+            Touch0.Active || Touch1.Active || LeftTrigger > 12 || RightTrigger > 12)
+        {
+            return true;
+        }
+
+        const int stickThreshold = 20;
+        return Math.Abs(LeftStickX - 128) > stickThreshold ||
+               Math.Abs(LeftStickY - 128) > stickThreshold ||
+               Math.Abs(RightStickX - 128) > stickThreshold ||
+               Math.Abs(RightStickY - 128) > stickThreshold;
+    }
+
+    /// <summary>
+    /// Parses a Bluetooth DualSense 0x31 (78B) or USB 0x01 (64B) input report.
+    /// </summary>
+    public static bool TryParse(ReadOnlySpan<byte> report, out DualSenseInputState state)
+    {
+        state = default!;
+        int p;
+        if (report.Length >= 78 && report[0] == 0x31)
+            p = 2; // Bluetooth 0x31 has 1 reserved/sequence byte after report ID
+        else if (report.Length >= 64 && report[0] == 0x01)
+            p = 1; // USB 0x01 payload starts right after report ID
+        else
+            return false;
+
+        byte btn0 = report[p + 7];
+        byte btn1 = report[p + 8];
+        byte btn2 = report[p + 9];
+
+        short gx = BinaryPrimitives.ReadInt16LittleEndian(report.Slice(p + 15, 2));
+        short gy = BinaryPrimitives.ReadInt16LittleEndian(report.Slice(p + 17, 2));
+        short gz = BinaryPrimitives.ReadInt16LittleEndian(report.Slice(p + 19, 2));
+        short ax = BinaryPrimitives.ReadInt16LittleEndian(report.Slice(p + 21, 2));
+        short ay = BinaryPrimitives.ReadInt16LittleEndian(report.Slice(p + 23, 2));
+        short az = BinaryPrimitives.ReadInt16LittleEndian(report.Slice(p + 25, 2));
+
+        var t0 = ParseTouch(report.Slice(p + 32, 4));
+        var t1 = ParseTouch(report.Slice(p + 36, 4));
+
+        byte batByte = report[p + 52];
+        int rawLevel = batByte & 0x0F; // 0..10
+        bool isCharging = (batByte & 0x10) != 0;
+        bool isFull = (batByte & 0x20) != 0;
+        int percent = isFull
+            ? 100
+            : Math.Clamp(rawLevel * 10 + 5, 0, 100);
+        if (rawLevel >= 10)
+            percent = 100;
+
+        bool headphonesPlugged = (report[p + 53] & 0x01) != 0;
+
+        state = new DualSenseInputState
+        {
+            LeftStickX = report[p + 0],
+            LeftStickY = report[p + 1],
+            RightStickX = report[p + 2],
+            RightStickY = report[p + 3],
+            LeftTrigger = report[p + 4],
+            RightTrigger = report[p + 5],
+            DpadHat = (byte)(btn0 & 0x0F),
+            Square = (btn0 & 0x10) != 0,
+            Cross = (btn0 & 0x20) != 0,
+            Circle = (btn0 & 0x40) != 0,
+            Triangle = (btn0 & 0x80) != 0,
+            L1 = (btn1 & 0x01) != 0,
+            R1 = (btn1 & 0x02) != 0,
+            L2Digital = (btn1 & 0x04) != 0,
+            R2Digital = (btn1 & 0x08) != 0,
+            Create = (btn1 & 0x10) != 0,
+            Options = (btn1 & 0x20) != 0,
+            L3 = (btn1 & 0x40) != 0,
+            R3 = (btn1 & 0x80) != 0,
+            PsButton = (btn2 & 0x01) != 0,
+            TouchpadButton = (btn2 & 0x02) != 0,
+            MuteButton = (btn2 & 0x04) != 0,
+            GyroX = gx,
+            GyroY = gy,
+            GyroZ = gz,
+            AccelX = ax,
+            AccelY = ay,
+            AccelZ = az,
+            Touch0 = t0,
+            Touch1 = t1,
+            BatteryRawLevel = rawLevel,
+            BatteryPercent = percent,
+            IsCharging = isCharging,
+            IsBatteryFull = isFull,
+            HeadphonesPlugged = headphonesPlugged
+        };
+        return true;
+    }
+
+    private static TouchPoint ParseTouch(ReadOnlySpan<byte> slice)
+    {
+        bool active = (slice[0] & 0x80) == 0;
+        byte id = (byte)(slice[0] & 0x7F);
+        ushort x = (ushort)(slice[1] | ((slice[2] & 0x0F) << 8));
+        ushort y = (ushort)((slice[2] >> 4) | (slice[3] << 4));
+        return new TouchPoint(active, id, x, y);
+    }
+
+    /// <summary>
+    /// Translates a Bluetooth 0x31 report (78B) into a USB 0x01 report (64B).
+    /// Optionally masks touchpad inputs when trackpad mode is active and applies stick deadzone/curve shaping.
+    /// </summary>
+    public static int TranslateBtToUsb01(
+        ReadOnlySpan<byte> btReport,
+        Span<byte> usbOut,
+        bool maskTouchpad,
+        NovaSettings? shapingSettings = null)
+    {
+        if (usbOut.Length < 64)
+            throw new ArgumentException("USB input buffer must be at least 64 bytes.", nameof(usbOut));
+
+        usbOut[..64].Clear();
+        usbOut[0] = 0x01;
+
+        if (btReport.Length >= 65 && btReport[0] == 0x31)
+        {
+            btReport.Slice(2, 63).CopyTo(usbOut.Slice(1, 63));
+        }
+        else if (btReport.Length >= 64 && btReport[0] == 0x01)
+        {
+            btReport.Slice(1, 63).CopyTo(usbOut.Slice(1, 63));
+        }
+        else
+        {
+            return 0;
+        }
+
+        if (shapingSettings != null)
+        {
+            (usbOut[1], usbOut[2]) = ShapeStick(
+                usbOut[1], usbOut[2],
+                shapingSettings.LeftStickDeadzone,
+                shapingSettings.LeftStickAntiDeadzone,
+                shapingSettings.LeftStickCurve);
+
+            (usbOut[3], usbOut[4]) = ShapeStick(
+                usbOut[3], usbOut[4],
+                shapingSettings.RightStickDeadzone,
+                shapingSettings.RightStickAntiDeadzone,
+                shapingSettings.RightStickCurve);
+        }
+
+        if (maskTouchpad)
+        {
+            // Clear touchpad click bit at payload offset 9 (usb[10]).
+            usbOut[10] &= unchecked((byte)~0x02);
+            // Reset touch0 and touch1 (payload offset 32..39 -> usb[33..40]) to inactive.
+            usbOut[33] = 0x80;
+            usbOut[34] = 0;
+            usbOut[35] = 0;
+            usbOut[36] = 0;
+            usbOut[37] = 0x80;
+            usbOut[38] = 0;
+            usbOut[39] = 0;
+            usbOut[40] = 0;
+        }
+
+        return 64;
+    }
+
+    public static (byte X, byte Y) ShapeStick(
+        byte rawX,
+        byte rawY,
+        double deadzone,
+        double antiDeadzone,
+        StickResponseCurve curve)
+    {
+        if (deadzone <= 0.001 && antiDeadzone <= 0.001 && curve == StickResponseCurve.Linear)
+            return (rawX, rawY);
+
+        double nx = (rawX - 128.0) / 127.5;
+        double ny = (rawY - 128.0) / 127.5;
+        double mag = Math.Sqrt(nx * nx + ny * ny);
+        if (mag <= deadzone || mag < 1e-6)
+            return (128, 128);
+
+        double scaled = Math.Clamp((mag - deadzone) / Math.Max(0.05, 1.0 - deadzone), 0.0, 1.0);
+        double curved = curve switch
+        {
+            StickResponseCurve.Precision => Math.Pow(scaled, 1.65),
+            StickResponseCurve.Dynamic => Math.Pow(scaled, 0.72),
+            _ => scaled
+        };
+
+        double finalMag = Math.Clamp(antiDeadzone + curved * (1.0 - antiDeadzone), 0.0, 1.0);
+        double ratio = finalMag / mag;
+        byte outX = (byte)Math.Clamp((int)Math.Round(128.0 + nx * ratio * 127.5), 0, 255);
+        byte outY = (byte)Math.Clamp((int)Math.Round(128.0 + ny * ratio * 127.5), 0, 255);
+        return (outX, outY);
+    }
+}

@@ -1,0 +1,784 @@
+<Window x:Class="NovaSense.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NovaSense — DualSense Control Center"
+        Width="1080" Height="700" MinWidth="920" MinHeight="600"
+        Background="{StaticResource BgBrush}"
+        Foreground="{StaticResource TextPrimary}"
+        WindowStartupLocation="CenterScreen"
+        FontFamily="Segoe UI">
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="240" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- ==================== LEFT NAVIGATION RAIL ==================== -->
+        <Border Grid.Column="0" Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,1,0" Padding="14,18">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- Brand Header -->
+                <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,18">
+                    <Border Width="32" Height="32" CornerRadius="9" Margin="0,0,10,0">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                <GradientStop Color="#3E8BFF" Offset="0" />
+                                <GradientStop Color="#22D3EE" Offset="1" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                        <TextBlock Text="&#xE7FC;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="NovaSense" FontSize="17" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" />
+                            <Border Background="#1B2A47" BorderBrush="#2C4473" BorderThickness="1" CornerRadius="5" Padding="5,1" Margin="7,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="v2.0" FontSize="10" FontWeight="SemiBold" Foreground="#7EB8FF" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Text="Wireless USB DualSense Hub" FontSize="10.5" Foreground="{StaticResource TextMuted}" />
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- Navigation Menu -->
+                <StackPanel Grid.Row="1">
+                    <RadioButton x:Name="NavOverview" Style="{StaticResource NavRadioButton}" Tag="&#xE80F;" Content="Overview" IsChecked="True" Checked="OnNavChecked" />
+                    <RadioButton x:Name="NavLightbar" Style="{StaticResource NavRadioButton}" Tag="&#xE790;" Content="Lightbar &amp; LEDs" Checked="OnNavChecked" />
+                    <RadioButton x:Name="NavTriggers" Style="{StaticResource NavRadioButton}" Tag="&#xE7FC;" Content="Triggers &amp; Sticks" Checked="OnNavChecked" />
+                    <RadioButton x:Name="NavTouchpad" Style="{StaticResource NavRadioButton}" Tag="&#xE962;" Content="Touchpad &amp; Gyro" Checked="OnNavChecked" />
+                    <RadioButton x:Name="NavShortcuts" Style="{StaticResource NavRadioButton}" Tag="&#xE7E8;" Content="Shortcuts &amp; Power" Checked="OnNavChecked" />
+                    <RadioButton x:Name="NavProfiles" Style="{StaticResource NavRadioButton}" Tag="&#xE71D;" Content="Profiles &amp; Multi-Pad" Checked="OnNavChecked" />
+                    <RadioButton x:Name="NavDiagnostics" Style="{StaticResource NavRadioButton}" Tag="&#xE9D9;" Content="Diagnostics &amp; Drivers" Checked="OnNavChecked" />
+                </StackPanel>
+
+                <!-- Connected Controllers (Slots 1-5) -->
+                <Border Grid.Row="2" VerticalAlignment="Bottom" Background="#121724" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,14,0,10">
+                    <StackPanel>
+                        <Grid Margin="2,0,2,8">
+                            <TextBlock Text="CONTROLLERS (UP TO 5)" Style="{StaticResource MicroLabel}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="ConnectedCountBadge" Text="0 / 5" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <StackPanel x:Name="SlotListPanel" />
+                        <TextBlock x:Name="NoPadsHintText" Text="Press PS button on any paired DualSense…" FontSize="11" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="2,2,2,0" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Bottom Quit Bar -->
+                <Grid Grid.Row="3">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button Grid.Column="0" Content="Hide to Tray" Click="OnHideToTrayClick" Padding="10,7" Margin="0,0,6,0" />
+                    <Button Grid.Column="1" Style="{StaticResource DangerButton}" Content="Quit" Click="OnQuitClick" Padding="12,7" />
+                </Grid>
+            </Grid>
+        </Border>
+
+        <!-- ==================== RIGHT WORKSPACE ==================== -->
+        <Grid Grid.Column="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Compact Header Bar -->
+            <Border Grid.Row="0" Background="#0D111A" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="24,14">
+                <Grid>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="PageTitleText" Text="Overview" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                        <TextBlock x:Name="PageSubtitleText" Text="Live wireless USB bridge status, battery telemetry, and instant controls." FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Border Background="#161D2E" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="14" Padding="10,5" Margin="0,0,8,0">
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse x:Name="HeaderStatusDot" Width="8" Height="8" Fill="#64728F" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                <TextBlock x:Name="HeaderProfileText" Text="Profile: Default" FontSize="11.5" Foreground="{StaticResource TextSecondary}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Background="#161D2E" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="14" Padding="10,5" Margin="0,0,8,0">
+                            <TextBlock x:Name="HzBadgeText" Text="-- Hz" FontSize="11.5" FontWeight="SemiBold" Foreground="#7EB8FF" />
+                        </Border>
+                        <Button x:Name="HeaderPowerOffBtn" Style="{StaticResource DangerButton}" Content="Power Off Pad" Click="OnPowerOffPadClick" Padding="12,5" ToolTip="Disconnect Bluetooth link and power off the active DualSense" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Page Content Scroll Area -->
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="24,20">
+                <Grid>
+
+                    <!-- ==================== PAGE 1: OVERVIEW ==================== -->
+                    <StackPanel x:Name="PageOverview" Visibility="Visible">
+                        <!-- Hero Controller Card -->
+                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="195" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="165" />
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Battery Column -->
+                                <StackPanel Grid.Column="0" Margin="0,0,20,0">
+                                    <TextBlock Text="BATTERY TELEMETRY" Style="{StaticResource MicroLabel}" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,4,0,2">
+                                        <TextBlock x:Name="BatteryPercentText" Text="--%" FontSize="40" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" />
+                                        <StackPanel VerticalAlignment="Bottom" Margin="8,0,0,7">
+                                            <TextBlock x:Name="BatteryStateText" Text="" FontSize="11" FontWeight="Bold" Foreground="{StaticResource GreenBrush}" />
+                                            <TextBlock x:Name="BatteryEtaText" Text="" FontSize="11" Foreground="{StaticResource TextSecondary}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <ProgressBar x:Name="BatteryBar" Minimum="0" Maximum="100" Value="0" Height="8" Margin="0,4,0,0" />
+                                </StackPanel>
+
+                                <!-- Controller Info & Pills -->
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <TextBlock x:Name="ControllerNameText" Text="Searching for DualSense…" FontSize="18" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="StateLabelText" Text="Press the PS button to connect your controller over Bluetooth." FontSize="12.5" Foreground="{StaticResource TextSecondary}" Margin="0,3,0,12" TextWrapping="Wrap" />
+                                    <WrapPanel>
+                                        <Border Background="#1B2336" BorderBrush="#293550" BorderThickness="1" CornerRadius="7" Padding="9,4" Margin="0,0,7,6">
+                                            <TextBlock x:Name="UsbStatusText" Text="USB/IP: Waiting" FontSize="11.5" Foreground="#C3D1EE" />
+                                        </Border>
+                                        <Border Background="#1B2336" BorderBrush="#293550" BorderThickness="1" CornerRadius="7" Padding="9,4" Margin="0,0,7,6">
+                                            <TextBlock x:Name="HidHideStatusText" Text="HidHide: Standby" FontSize="11.5" Foreground="#C3D1EE" />
+                                        </Border>
+                                        <Border Background="#1B2336" BorderBrush="#293550" BorderThickness="1" CornerRadius="7" Padding="9,4" Margin="0,0,7,6">
+                                            <TextBlock x:Name="AudioStatusText" Text="Haptics: Standby" FontSize="11.5" Foreground="#C3D1EE" />
+                                        </Border>
+                                        <Border Background="#1B2336" BorderBrush="#293550" BorderThickness="1" CornerRadius="7" Padding="9,4" Margin="0,0,7,6">
+                                            <TextBlock x:Name="BtBandwidthBadge" Text="BT Link: Standby" FontSize="11.5" Foreground="{StaticResource CyanBrush}" />
+                                        </Border>
+                                    </WrapPanel>
+                                </StackPanel>
+
+                                <!-- Live Lightbar + 5 Physical Player LEDs -->
+                                <Border Grid.Column="2" Background="#0F1420" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12" VerticalAlignment="Center">
+                                    <StackPanel>
+                                        <TextBlock Text="LIGHTBAR LIVE" Style="{StaticResource MicroLabel}" HorizontalAlignment="Center" Margin="0,0,0,8" />
+                                        <Border x:Name="LightPreviewBorder" Height="16" CornerRadius="8" Background="#007BFF" BorderBrush="#3C465F" BorderThickness="1" />
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0">
+                                            <Ellipse x:Name="LedDot0" Width="7" Height="7" Fill="#2D364D" Margin="4,0" />
+                                            <Ellipse x:Name="LedDot1" Width="7" Height="7" Fill="#2D364D" Margin="4,0" />
+                                            <Ellipse x:Name="LedDot2" Width="7" Height="7" Fill="#FFFFFF" Margin="4,0" />
+                                            <Ellipse x:Name="LedDot3" Width="7" Height="7" Fill="#2D364D" Margin="4,0" />
+                                            <Ellipse x:Name="LedDot4" Width="7" Height="7" Fill="#2D364D" Margin="4,0" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="MacSubtitleText" Text="" FontSize="10" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Center" Margin="0,8,0,0" />
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <!-- Two-Column Quick Actions & Live Audio VU -->
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="16" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="Instant Controls" Style="{StaticResource SectionTitle}" />
+                                    <CheckBox x:Name="QuickTouchpadCheck" Content="Laptop Touchpad-to-Mouse (Mute + Touchpad)" Checked="OnQuickToggleChanged" Unchecked="OnQuickToggleChanged" />
+                                    <CheckBox x:Name="QuickGyroCheck" Content="6-Axis Gyro-to-Mouse Aiming" Checked="OnQuickToggleChanged" Unchecked="OnQuickToggleChanged" />
+                                    <CheckBox x:Name="QuickMicSyncCheck" Content="Sync DualSense Mute Button with Windows Mic" Checked="OnQuickToggleChanged" Unchecked="OnQuickToggleChanged" />
+                                    <CheckBox x:Name="QuickAudioHapticsCheck" Content="Wireless HD Haptics &amp; Controller Speaker" Checked="OnQuickToggleChanged" Unchecked="OnQuickToggleChanged" />
+                                    <CheckBox x:Name="QuickAutoStartCheck" Content="Start NovaSense Automatically with Windows" Checked="OnAutoStartChanged" Unchecked="OnAutoStartChanged" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="Live Wireless Haptics &amp; Audio Activity" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="HD Haptics Left / Right Actuators (3 kHz)" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,4" />
+                                    <ProgressBar x:Name="OverviewHapL" Minimum="0" Maximum="100" Value="0" Height="7" Foreground="{StaticResource AccentBrush}" Margin="0,0,0,5" />
+                                    <ProgressBar x:Name="OverviewHapR" Minimum="0" Maximum="100" Value="0" Height="7" Foreground="{StaticResource CyanBrush}" Margin="0,0,0,12" />
+
+                                    <TextBlock Text="Controller Speaker Opus Stream (48 kHz)" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                    <ProgressBar x:Name="OverviewSpkL" Minimum="0" Maximum="100" Value="0" Height="7" Foreground="{StaticResource GreenBrush}" Margin="0,0,0,5" />
+                                    <ProgressBar x:Name="OverviewSpkR" Minimum="0" Maximum="100" Value="0" Height="7" Foreground="{StaticResource GreenBrush}" Margin="0,0,0,14" />
+
+                                    <Grid>
+                                        <TextBlock x:Name="OverviewMicBadge" Text="Mic: Active" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="OverviewIdleBadge" Text="Idle: 0s" FontSize="12" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- ==================== PAGE 2: LIGHTBAR & LEDS ==================== -->
+                    <StackPanel x:Name="PageLightbar" Visibility="Collapsed">
+                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                            <StackPanel>
+                                <TextBlock Text="Lightbar &amp; Player Indicator Studio" Style="{StaticResource SectionTitle}" />
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="16" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Lightbar Effect Mode" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,5" />
+                                        <ComboBox x:Name="LightModeCombo" SelectionChanged="OnLightSettingChanged" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Player LEDs (below touchpad)" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,5" />
+                                        <ComboBox x:Name="PlayerLedCombo" SelectionChanged="OnLightSettingChanged" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <CheckBox x:Name="YieldToGameCheck" Content="Yield Lightbar to Games &amp; Mods (lets games dynamically control LED colors)" Checked="OnLightSettingChanged" Unchecked="OnLightSettingChanged" Margin="0,0,0,14" />
+
+                                <TextBlock Text="Curated Swatches" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                                <WrapPanel Margin="0,0,0,14">
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#0066FF" Tag="0,102,255" ToolTip="PS5 Blue" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#00E5FF" Tag="0,229,255" ToolTip="Electric Cyan" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#22D67B" Tag="34,214,123" ToolTip="Emerald" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#FF9F0A" Tag="255,159,10" ToolTip="Solar Amber" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#FF2D55" Tag="255,45,85" ToolTip="Crimson" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#FF1E8A" Tag="255,30,138" ToolTip="Neon Pink" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#9D4EDD" Tag="157,78,221" ToolTip="Ultraviolet" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#FFFFFF" Tag="255,255,255" ToolTip="Pure White" Click="OnColorPresetClick" />
+                                </WrapPanel>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="105" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="52" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+
+                                    <TextBlock Grid.Row="0" Text="Red" Foreground="#FF8A9A" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="0" Grid.Column="1" x:Name="RedSlider" Minimum="0" Maximum="255" Margin="8,5" ValueChanged="OnLightSliderChanged" />
+                                    <TextBlock Grid.Row="0" Grid.Column="2" x:Name="RedVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="1" Text="Green" Foreground="#7CF2AD" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="1" Grid.Column="1" x:Name="GreenSlider" Minimum="0" Maximum="255" Margin="8,5" ValueChanged="OnLightSliderChanged" />
+                                    <TextBlock Grid.Row="1" Grid.Column="2" x:Name="GreenVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="2" Text="Blue" Foreground="#82B8FF" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="2" Grid.Column="1" x:Name="BlueSlider" Minimum="0" Maximum="255" Margin="8,5" ValueChanged="OnLightSliderChanged" />
+                                    <TextBlock Grid.Row="2" Grid.Column="2" x:Name="BlueVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="3" Text="Brightness" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="3" Grid.Column="1" x:Name="BrightnessSlider" Minimum="0" Maximum="100" Margin="8,5" ValueChanged="OnLightSliderChanged" />
+                                    <TextBlock Grid.Row="3" Grid.Column="2" x:Name="BrightnessVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="4" Text="Effect Speed" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="4" Grid.Column="1" x:Name="SpeedSlider" Minimum="0.2" Maximum="2.0" TickFrequency="0.05" Margin="8,5" ValueChanged="OnLightSliderChanged" />
+                                    <TextBlock Grid.Row="4" Grid.Column="2" x:Name="SpeedVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- ==================== PAGE 3: TRIGGERS & STICKS ==================== -->
+                    <StackPanel x:Name="PageTriggers" Visibility="Collapsed">
+                        <!-- Adaptive Trigger Studio -->
+                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,10">
+                                    <TextBlock Text="Adaptive Trigger Studio (L2 / R2 Hardware Force Feedback)" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center" />
+                                    <Button Style="{StaticResource PrimaryButton}" Content="Test Triggers Now" Click="OnTestTriggersClick" HorizontalAlignment="Right" Padding="14,6" />
+                                </Grid>
+
+                                <WrapPanel Margin="0,0,0,12">
+                                    <CheckBox x:Name="YieldTriggersCheck" Content="Yield to Native Game Triggers" Checked="OnTriggerSettingChanged" Unchecked="OnTriggerSettingChanged" Margin="0,0,22,0" />
+                                    <CheckBox x:Name="LinkTriggersCheck" Content="Link L2 &amp; R2 Settings" Checked="OnTriggerSettingChanged" Unchecked="OnTriggerSettingChanged" />
+                                </WrapPanel>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="16" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- Left Trigger L2 -->
+                                    <Border Grid.Column="0" Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14">
+                                        <StackPanel>
+                                            <TextBlock Text="LEFT TRIGGER (L2)" Style="{StaticResource MicroLabel}" Margin="0,0,0,8" />
+                                            <ComboBox x:Name="LeftTriggerCombo" SelectionChanged="OnTriggerSettingChanged" Margin="0,0,0,10" />
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="75" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="32" />
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Grid.Row="0" Text="Start" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                                <Slider Grid.Row="0" Grid.Column="1" x:Name="LeftTrigStartSlider" Minimum="0" Maximum="8" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnTriggerSliderChanged" />
+                                                <TextBlock Grid.Row="0" Grid.Column="2" x:Name="LeftTrigStartVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                                <TextBlock Grid.Row="1" Text="Strength" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                                <Slider Grid.Row="1" Grid.Column="1" x:Name="LeftTrigStrSlider" Minimum="1" Maximum="8" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnTriggerSliderChanged" />
+                                                <TextBlock Grid.Row="1" Grid.Column="2" x:Name="LeftTrigStrVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Right Trigger R2 -->
+                                    <Border Grid.Column="2" x:Name="RightTriggerCard" Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="14">
+                                        <StackPanel>
+                                            <TextBlock Text="RIGHT TRIGGER (R2)" Style="{StaticResource MicroLabel}" Margin="0,0,0,8" />
+                                            <ComboBox x:Name="RightTriggerCombo" SelectionChanged="OnTriggerSettingChanged" Margin="0,0,0,10" />
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="75" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="32" />
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Grid.Row="0" Text="Start" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                                <Slider Grid.Row="0" Grid.Column="1" x:Name="RightTrigStartSlider" Minimum="0" Maximum="8" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnTriggerSliderChanged" />
+                                                <TextBlock Grid.Row="0" Grid.Column="2" x:Name="RightTrigStartVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                                <TextBlock Grid.Row="1" Text="Strength" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                                <Slider Grid.Row="1" Grid.Column="1" x:Name="RightTrigStrSlider" Minimum="1" Maximum="8" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnTriggerSliderChanged" />
+                                                <TextBlock Grid.Row="1" Grid.Column="2" x:Name="RightTrigStrVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="155" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="52" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Pulse / Vibration Speed" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    <Slider Grid.Column="1" x:Name="TriggerHzSlider" Minimum="5" Maximum="60" IsSnapToTickEnabled="True" TickFrequency="1" Margin="8,0" ValueChanged="OnTriggerSliderChanged" />
+                                    <TextBlock Grid.Column="2" x:Name="TriggerHzVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Stick Deadzone & Curve Shaping -->
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="Analog Stick Deadzone &amp; Response Curves" Style="{StaticResource SectionTitle}" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="16" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="LEFT STICK" Style="{StaticResource MicroLabel}" Margin="0,0,0,8" />
+                                        <ComboBox x:Name="LeftCurveCombo" SelectionChanged="OnStickSettingChanged" Margin="0,0,0,10" />
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="95" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="42" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Grid.Row="0" Text="Deadzone" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                            <Slider Grid.Row="0" Grid.Column="1" x:Name="LeftDzSlider" Minimum="0" Maximum="0.35" ValueChanged="OnStickSliderChanged" />
+                                            <TextBlock Grid.Row="0" Grid.Column="2" x:Name="LeftDzVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                            <TextBlock Grid.Row="1" Text="Anti-Deadzone" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                            <Slider Grid.Row="1" Grid.Column="1" x:Name="LeftAntiDzSlider" Minimum="0" Maximum="0.25" ValueChanged="OnStickSliderChanged" />
+                                            <TextBlock Grid.Row="1" Grid.Column="2" x:Name="LeftAntiDzVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="RIGHT STICK" Style="{StaticResource MicroLabel}" Margin="0,0,0,8" />
+                                        <ComboBox x:Name="RightCurveCombo" SelectionChanged="OnStickSettingChanged" Margin="0,0,0,10" />
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="95" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="42" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Grid.Row="0" Text="Deadzone" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                            <Slider Grid.Row="0" Grid.Column="1" x:Name="RightDzSlider" Minimum="0" Maximum="0.35" ValueChanged="OnStickSliderChanged" />
+                                            <TextBlock Grid.Row="0" Grid.Column="2" x:Name="RightDzVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                            <TextBlock Grid.Row="1" Text="Anti-Deadzone" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                            <Slider Grid.Row="1" Grid.Column="1" x:Name="RightAntiDzSlider" Minimum="0" Maximum="0.25" ValueChanged="OnStickSliderChanged" />
+                                            <TextBlock Grid.Row="1" Grid.Column="2" x:Name="RightAntiDzVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- ==================== PAGE 4: TOUCHPAD & GYRO ==================== -->
+                    <Grid x:Name="PageTouchpad" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="16" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Laptop Trackpad Card -->
+                        <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="Laptop Touchpad-to-Mouse" Style="{StaticResource SectionTitle}" />
+                                <CheckBox x:Name="TouchpadEnabledCheck" Content="Enable Touchpad Mouse Mode" FontWeight="SemiBold" Checked="OnTouchpadSettingChanged" Unchecked="OnTouchpadSettingChanged" />
+                                <TextBlock Text="Press Mute + Touchpad Click together to toggle anytime (Green flash = ON, Red = OFF)." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,12" />
+
+                                <CheckBox x:Name="TapToClickCheck" Content="1-Finger Tap to Left Click" Checked="OnTouchpadSettingChanged" Unchecked="OnTouchpadSettingChanged" />
+                                <CheckBox x:Name="TapAndDragCheck" Content="Double-Tap &amp; Hold to Drag" Checked="OnTouchpadSettingChanged" Unchecked="OnTouchpadSettingChanged" />
+                                <CheckBox x:Name="TwoFingerRightClickCheck" Content="2-Finger Tap to Right Click" Checked="OnTouchpadSettingChanged" Unchecked="OnTouchpadSettingChanged" />
+                                <CheckBox x:Name="TwoFingerScrollCheck" Content="2-Finger Smooth Scroll" Checked="OnTouchpadSettingChanged" Unchecked="OnTouchpadSettingChanged" />
+                                <CheckBox x:Name="NaturalScrollCheck" Content="Natural Scroll Direction" Checked="OnTouchpadSettingChanged" Unchecked="OnTouchpadSettingChanged" />
+                                <CheckBox x:Name="RightZoneClickCheck" Content="Physical Right-Zone Right Click" Checked="OnTouchpadSettingChanged" Unchecked="OnTouchpadSettingChanged" />
+                                <CheckBox x:Name="SuppressInGamesCheck" Content="Hide Touchpad from Games while ON" Checked="OnTouchpadSettingChanged" Unchecked="OnTouchpadSettingChanged" />
+                                <CheckBox x:Name="ToggleChordCheck" Content="Mute + Touchpad Toggle Chord" Checked="OnTouchpadSettingChanged" Unchecked="OnTouchpadSettingChanged" />
+
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="115" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="46" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Text="Cursor Speed" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="0" Grid.Column="1" x:Name="CursorSensSlider" Minimum="0.2" Maximum="4.0" ValueChanged="OnTouchpadSliderChanged" />
+                                    <TextBlock Grid.Row="0" Grid.Column="2" x:Name="CursorSensVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="1" Text="Scroll Speed" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="1" Grid.Column="1" x:Name="ScrollSensSlider" Minimum="0.1" Maximum="2.5" ValueChanged="OnTouchpadSliderChanged" />
+                                    <TextBlock Grid.Row="1" Grid.Column="2" x:Name="ScrollSensVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 6-Axis Gyro-to-Mouse Card -->
+                        <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="6-Axis Gyro-to-Mouse Aiming" Style="{StaticResource SectionTitle}" />
+                                <CheckBox x:Name="GyroEnabledCheck" Content="Enable Gyro-to-Mouse" FontWeight="SemiBold" Checked="OnGyroSettingChanged" Unchecked="OnGyroSettingChanged" />
+                                <TextBlock Text="Uses the DualSense 6-axis IMU for smooth precision aiming or couch pointer control." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,14" />
+
+                                <TextBlock Text="Activation Trigger" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,5" />
+                                <ComboBox x:Name="GyroActivationCombo" SelectionChanged="OnGyroSettingChanged" Margin="0,0,0,14" />
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="115" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="46" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+
+                                    <TextBlock Grid.Row="0" Text="Yaw Speed (X)" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="0" Grid.Column="1" x:Name="GyroSensXSlider" Minimum="0.2" Maximum="5.0" Margin="6,5" ValueChanged="OnGyroSliderChanged" />
+                                    <TextBlock Grid.Row="0" Grid.Column="2" x:Name="GyroSensXVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="1" Text="Pitch Speed (Y)" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="1" Grid.Column="1" x:Name="GyroSensYSlider" Minimum="0.2" Maximum="5.0" Margin="6,5" ValueChanged="OnGyroSliderChanged" />
+                                    <TextBlock Grid.Row="1" Grid.Column="2" x:Name="GyroSensYVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="2" Text="Smoothing" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="2" Grid.Column="1" x:Name="GyroSmoothSlider" Minimum="0.0" Maximum="0.85" Margin="6,5" ValueChanged="OnGyroSliderChanged" />
+                                    <TextBlock Grid.Row="2" Grid.Column="2" x:Name="GyroSmoothVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="3" Text="Gyro Deadzone" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="3" Grid.Column="1" x:Name="GyroDzSlider" Minimum="0" Maximum="60" Margin="6,5" ValueChanged="OnGyroSliderChanged" />
+                                    <TextBlock Grid.Row="3" Grid.Column="2" x:Name="GyroDzVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- ==================== PAGE 5: SHORTCUTS & POWER ==================== -->
+                    <Grid x:Name="PageShortcuts" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="16" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Power & Idle Sleep -->
+                        <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="Bluetooth Power &amp; Idle Auto-Sleep" Style="{StaticResource SectionTitle}" />
+                                <TextBlock Text="Windows never sleeps Bluetooth DualSense controllers on its own. NovaSense automatically cuts the Bluetooth link after idle timeout to protect your battery." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,14" />
+
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="130" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="65" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Idle Auto-Off" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    <Slider Grid.Column="1" x:Name="IdleOffSlider" Minimum="0" Maximum="60" IsSnapToTickEnabled="True" TickFrequency="5" ValueChanged="OnPowerSliderChanged" />
+                                    <TextBlock Grid.Column="2" x:Name="IdleOffVal" HorizontalAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                </Grid>
+
+                                <CheckBox x:Name="PowerOffChordCheck" Content="Quick Power-Off Chord (Hold PS + Options for 1.5s)" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" />
+                                <CheckBox x:Name="LowBatteryAlertCheck" Content="Show Low-Battery Notification at 20%" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+
+                                <WrapPanel Margin="0,14,0,0">
+                                    <Button Style="{StaticResource DangerButton}" Content="Power Off Selected Pad" Click="OnPowerOffPadClick" Margin="0,0,8,0" />
+                                    <Button Content="Power Off All Pads" Click="OnPowerOffAllClick" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Mic Sync & Couch Media Chords -->
+                        <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="Windows Mic Sync &amp; Couch Shortcuts" Style="{StaticResource SectionTitle}" />
+                                <CheckBox x:Name="SyncMicCheck" Content="Sync DualSense Mute Button with Windows Default Mic" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" />
+                                <TextBlock Text="Orange Mute LED Style" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,8,0,5" />
+                                <ComboBox x:Name="MicLedStyleCombo" SelectionChanged="OnShortcutSettingChanged" Margin="0,0,0,14" />
+
+                                <CheckBox x:Name="MediaShortcutsCheck" Content="Enable Couch Media &amp; Volume Shortcuts" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" Margin="0,0,0,10" />
+
+                                <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock Text="PS + D-Pad Up / Down  →  Windows Master Volume" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
+                                        <TextBlock Text="PS + D-Pad Left / Right  →  Previous / Next Track" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
+                                        <TextBlock Text="PS + Cross (✕)  →  Play / Pause Media" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
+                                        <TextBlock Text="PS + Create  →  Take Windows Screenshot" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
+                                        <TextBlock Text="Mute + Touchpad Click  →  Toggle Trackpad Mouse" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- ==================== PAGE 6: PROFILES & MULTI-PAD ==================== -->
+                    <StackPanel x:Name="PageProfiles" Visibility="Collapsed">
+                        <!-- Multi-Controller Bluetooth Engine (Up to 5 Pads) -->
+                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                            <StackPanel>
+                                <TextBlock Text="Multi-Controller Bluetooth Engine (Up to 5 DualSense Pads)" Style="{StaticResource SectionTitle}" />
+                                <TextBlock Text="Standard Bluetooth Classic tops out near ~1.8 Mbps. Auto Smart Bandwidth automatically switches 3–5 concurrent pads to compact 206-byte 0x33 HD haptics (62% less Bluetooth airtime) with staggered 4 ms phase slots so up to 5 pads stay responsive." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,14" />
+
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="16" />
+                                        <ColumnDefinition Width="220" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Multi-Pad Audio &amp; Haptics Bandwidth Policy" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,5" />
+                                        <ComboBox x:Name="MultiPadPolicyCombo" SelectionChanged="OnMultiPadSettingChanged" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Max Concurrent Pads (1–5)" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,5" />
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="32" />
+                                            </Grid.ColumnDefinitions>
+                                            <Slider x:Name="MaxPadsSlider" Minimum="1" Maximum="5" IsSnapToTickEnabled="True" TickFrequency="1" ValueChanged="OnMultiPadSliderChanged" />
+                                            <TextBlock Grid.Column="1" x:Name="MaxPadsVal" HorizontalAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                        </Grid>
+                                    </StackPanel>
+                                </Grid>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="165" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="140" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Estimated BT Bandwidth" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    <ProgressBar Grid.Column="1" x:Name="BtBandwidthBar" Minimum="0" Maximum="1800" Value="0" Height="8" Margin="8,0" />
+                                    <TextBlock Grid.Column="2" x:Name="BtBandwidthText" Text="0 / 1800 kbps" FontSize="12" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Per-App Auto-Profiles -->
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,10">
+                                    <TextBlock Text="Per-App Auto-Switching Profiles" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center" />
+                                    <CheckBox x:Name="AutoProfilesCheck" Content="Enable Auto-Switching" HorizontalAlignment="Right" Checked="OnProfileToggleChanged" Unchecked="OnProfileToggleChanged" Margin="0" />
+                                </Grid>
+
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="10" />
+                                        <ColumnDefinition Width="180" />
+                                        <ColumnDefinition Width="10" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0" x:Name="NewProfileNameBox" ToolTip="Profile display name" Text="Desktop Browser" />
+                                    <TextBox Grid.Column="2" x:Name="NewProfileProcBox" ToolTip="Process name (without .exe), e.g. chrome, firefox, vlc" Text="chrome" />
+                                    <Button Grid.Column="4" Style="{StaticResource PrimaryButton}" Content="Add Profile from Current Settings" Click="OnAddProfileClick" />
+                                </Grid>
+
+                                <TextBlock x:Name="ForegroundAppText" Text="Foreground process: --" FontSize="11.5" Foreground="{StaticResource TextMuted}" Margin="0,0,0,10" />
+                                <StackPanel x:Name="ProfileListPanel" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- ==================== PAGE 7: DIAGNOSTICS & DRIVERS ==================== -->
+                    <StackPanel x:Name="PageDiagnostics" Visibility="Collapsed">
+                        <!-- Live Input & Haptics Visualizer -->
+                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
+                            <StackPanel>
+                                <TextBlock Text="Live Input, Touchpad &amp; IMU Diagnostics" Style="{StaticResource SectionTitle}" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="190" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- Left Stick Canvas -->
+                                    <StackPanel Grid.Column="0" Margin="0,0,16,0" HorizontalAlignment="Center">
+                                        <TextBlock Text="LEFT STICK" Style="{StaticResource MicroLabel}" HorizontalAlignment="Center" Margin="0,0,0,6" />
+                                        <Canvas x:Name="LeftStickCanvas" Width="110" Height="110" Background="#0D111A">
+                                            <Ellipse Width="104" Height="104" Canvas.Left="3" Canvas.Top="3" Stroke="#2A3550" StrokeThickness="1.5" />
+                                            <Ellipse x:Name="LeftDzRing" Width="10" Height="10" Canvas.Left="50" Canvas.Top="50" Stroke="#3E8BFF" StrokeDashArray="2 2" StrokeThickness="1" Opacity="0.6" />
+                                            <Ellipse x:Name="LeftStickDot" Width="12" Height="12" Canvas.Left="49" Canvas.Top="49" Fill="#3E8BFF" />
+                                        </Canvas>
+                                        <TextBlock x:Name="LeftStickText" Text="128, 128" FontSize="11" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                                    </StackPanel>
+
+                                    <!-- Right Stick Canvas -->
+                                    <StackPanel Grid.Column="1" Margin="0,0,16,0" HorizontalAlignment="Center">
+                                        <TextBlock Text="RIGHT STICK" Style="{StaticResource MicroLabel}" HorizontalAlignment="Center" Margin="0,0,0,6" />
+                                        <Canvas x:Name="RightStickCanvas" Width="110" Height="110" Background="#0D111A">
+                                            <Ellipse Width="104" Height="104" Canvas.Left="3" Canvas.Top="3" Stroke="#2A3550" StrokeThickness="1.5" />
+                                            <Ellipse x:Name="RightDzRing" Width="10" Height="10" Canvas.Left="50" Canvas.Top="50" Stroke="#22D3EE" StrokeDashArray="2 2" StrokeThickness="1" Opacity="0.6" />
+                                            <Ellipse x:Name="RightStickDot" Width="12" Height="12" Canvas.Left="49" Canvas.Top="49" Fill="#22D3EE" />
+                                        </Canvas>
+                                        <TextBlock x:Name="RightStickText" Text="128, 128" FontSize="11" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                                    </StackPanel>
+
+                                    <!-- Touchpad 2-Finger Live XY Canvas -->
+                                    <StackPanel Grid.Column="2" Margin="0,0,16,0">
+                                        <TextBlock Text="TOUCHPAD LIVE (2-FINGER XY)" Style="{StaticResource MicroLabel}" Margin="0,0,0,6" />
+                                        <Border Background="#0D111A" BorderBrush="#2A3550" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+                                            <Canvas x:Name="TouchpadCanvas" Height="110">
+                                                <Ellipse x:Name="TouchDot0" Width="14" Height="14" Fill="#34D399" Visibility="Collapsed" />
+                                                <Ellipse x:Name="TouchDot1" Width="14" Height="14" Fill="#FBBF24" Visibility="Collapsed" />
+                                            </Canvas>
+                                        </Border>
+                                        <TextBlock x:Name="GyroReadoutText" Text="Gyro: 0, 0, 0" FontSize="11" Foreground="{StaticResource TextMuted}" Margin="0,4,0,0" />
+                                    </StackPanel>
+
+                                    <!-- Analog Triggers L2/R2 -->
+                                    <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                                        <TextBlock Text="ANALOG TRIGGERS" Style="{StaticResource MicroLabel}" Margin="0,0,0,8" />
+                                        <TextBlock x:Name="L2ValText" Text="L2: 0%" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                        <ProgressBar x:Name="L2Bar" Minimum="0" Maximum="255" Value="0" Height="10" Margin="0,0,0,10" />
+                                        <TextBlock x:Name="R2ValText" Text="R2: 0%" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,3" />
+                                        <ProgressBar x:Name="R2Bar" Minimum="0" Maximum="255" Value="0" Height="10" Foreground="{StaticResource CyanBrush}" />
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Driver Health & System Options -->
+                        <Grid Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="16" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="Driver Health &amp; New PC Setup" Style="{StaticResource SectionTitle}" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,3">
+                                        <Ellipse x:Name="UsbIpHealthDot" Width="9" Height="9" Fill="#64728F" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="UsbIpHealthText" Text="usbip-win2: Checking…" FontSize="12.5" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,3">
+                                        <Ellipse x:Name="HidHideHealthDot" Width="9" Height="9" Fill="#64728F" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="HidHideHealthText" Text="HidHide: Checking…" FontSize="12.5" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,3,0,12">
+                                        <Ellipse Width="9" Height="9" Fill="{StaticResource GreenBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="DotNetHealthText" Text=".NET Runtime: Ready" FontSize="12.5" />
+                                    </StackPanel>
+                                    <WrapPanel>
+                                        <Button Style="{StaticResource PrimaryButton}" Content="Run Driver Setup Script" Click="OnRunDriverSetupClick" Margin="0,0,8,6" />
+                                        <Button Content="Re-Check" Click="OnRecheckDriversClick" Margin="0,0,8,6" />
+                                        <Button Content="Open Logs" Click="OnOpenLogsClick" Margin="0,0,0,6" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="Bridge &amp; System Options" Style="{StaticResource SectionTitle}" />
+                                    <CheckBox x:Name="AudioHapticsCheck" Content="Enable Wireless HD Haptics &amp; Speaker" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+                                    <CheckBox x:Name="RumbleSynthCheck" Content="Synthesize Legacy Rumble as 60/160 Hz Haptics" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+                                    <CheckBox x:Name="HidHideCheck" Content="Cloak Raw Bluetooth Pads via HidHide" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+                                    <CheckBox x:Name="RealtimeHzCheck" Content="Request 1000 Hz Virtual USB Polling (reconnect)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+                                    <CheckBox x:Name="AutoStartCheck" Content="Start Automatically with Windows" Checked="OnAutoStartChanged" Unchecked="OnAutoStartChanged" />
+                                    <CheckBox x:Name="StartMinCheck" Content="Always Start Minimized to Tray" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Live Event Log -->
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="Live Bridge Log" Style="{StaticResource SectionTitle}" />
+                                <TextBox x:Name="LogTextBox"
+                                         Height="155"
+                                         Background="#090C12"
+                                         Foreground="#A8B6D1"
+                                         BorderThickness="1"
+                                         BorderBrush="{StaticResource BorderBrush}"
+                                         FontFamily="Consolas"
+                                         FontSize="11"
+                                         IsReadOnly="True"
+                                         VerticalScrollBarVisibility="Auto"
+                                         HorizontalScrollBarVisibility="Auto"
+                                         TextWrapping="NoWrap" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</Window>

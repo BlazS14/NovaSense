@@ -1,0 +1,636 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using NovaSense.Core.Logging;
+using NovaSense.Core.Protocol;
+
+namespace NovaSense.Core.UsbIp;
+
+/// <summary>
+/// Localhost USB/IP v1.1.1 server presenting a byte-exact High-Speed Sony DualSense (054C:0CE6)
+/// or DualSense Edge (054C:0DF2) composite device (UAC1 4ch speaker/haptics + 2ch mic + HID)
+/// to the installed usbip-win2 kernel VHCI driver.
+/// </summary>
+public sealed class UsbIpServer : IDisposable
+{
+    public const string UsbipExePath = @"C:\Program Files\USBip\usbip.exe";
+    private const ushort UsbipVersion = 0x0111;
+    private const ushort OpReqImport = 0x8003;
+    private const ushort OpRepImport = 0x0003;
+    private const uint CmdSubmit = 1;
+    private const uint CmdUnlink = 2;
+    private const uint RetSubmit = 3;
+    private const uint RetUnlink = 4;
+    private const int ErrStall = -32;
+    private const int ErrConnReset = -104;
+
+    private readonly int _port;
+    private readonly ushort _pid;
+    private readonly bool _realtime1000Hz;
+    private readonly string _busId;
+    private readonly uint _devNum;
+    private readonly string? _serialNumber;
+    private readonly byte[] _deviceDesc;
+    private readonly byte[] _configDesc;
+    private readonly byte[] _hidReportDesc;
+    private readonly Dictionary<byte, byte[]> _featureCache = new();
+
+    private TcpListener? _listener;
+    private CancellationTokenSource? _cts;
+    private Task? _acceptTask;
+    private NetworkStream? _stream;
+    private readonly object _sendLock = new();
+    private readonly ConcurrentQueue<(uint Seqnum, uint Length)> _pendingInUrbs = new();
+
+    private long _lastIsoOutDoneTicks;
+    private long _lastIsoInDoneTicks;
+
+    public int AttachedPort { get; private set; }
+    public bool IsClientConnected => _stream != null;
+
+    public event Action<byte[]>? GameOutputReportReceived;
+    public event Action<byte[]>? IsoAudioOutReceived;
+
+    public UsbIpServer(
+        int tcpPort,
+        ushort pid,
+        bool realtime1000Hz,
+        IReadOnlyDictionary<byte, byte[]>? cachedFeatures = null,
+        int slotIndex = 0,
+        string? serialNumber = null)
+    {
+        _port = tcpPort;
+        _pid = pid;
+        _realtime1000Hz = realtime1000Hz;
+        _devNum = (uint)(slotIndex + 1);
+        _busId = $"1-{_devNum}";
+        _serialNumber = string.IsNullOrWhiteSpace(serialNumber) ? null : serialNumber;
+        _deviceDesc = DualSenseDescriptors.BuildDeviceDescriptor(pid, _serialNumber != null);
+        _configDesc = DualSenseDescriptors.BuildConfigDescriptor(pid, realtime1000Hz);
+        _hidReportDesc = DualSenseDescriptors.GetHidReportDescriptor(pid);
+
+        // Seed safe hardware defaults, then overlay real fetched BT feature reports.
+        _featureCache[0x05] = (byte[])DualSenseDescriptors.FallbackFeature05.Clone();
+        _featureCache[0x20] = pid == DualSenseDescriptors.PidDualSenseEdge
+            ? (byte[])DualSenseDescriptors.FallbackFeature20Edge.Clone()
+            : (byte[])DualSenseDescriptors.FallbackFeature20DualSense.Clone();
+        _featureCache[0x22] = (byte[])DualSenseDescriptors.FallbackFeature22.Clone();
+
+        if (cachedFeatures != null)
+        {
+            foreach (var kv in cachedFeatures)
+            {
+                if (kv.Value.Length > 0)
+                    _featureCache[kv.Key] = (byte[])kv.Value.Clone();
+            }
+        }
+    }
+
+    public async Task<bool> StartAndAttachAsync(CancellationToken outerCt)
+    {
+        _cts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
+        _listener = new TcpListener(IPAddress.Loopback, _port);
+        _listener.Start(2);
+        NovaLog.Info($"USB/IP server listening on 127.0.0.1:{_port} (PID 0x{_pid:X4}, 480 Mbps High-Speed)");
+
+        _acceptTask = Task.Run(() => AcceptLoopAsync(_cts.Token), _cts.Token);
+
+        // Run usbip.exe attach with --tcp-port BEFORE 'attach' and --terse AFTER 'attach'.
+        AttachedPort = await AttachLoopbackAsync(_port, _busId, _cts.Token);
+        if (AttachedPort > 0)
+        {
+            NovaLog.Info($"usbip-win2 attached virtual DualSense on VHCI port {AttachedPort}.");
+            return true;
+        }
+
+        NovaLog.Warn("usbip-win2 attach did not report a port number.");
+        return false;
+    }
+
+    public void PushInputReport(ReadOnlySpan<byte> usbReport64)
+    {
+        if (_stream == null || usbReport64.Length < 64)
+            return;
+
+        if (!_pendingInUrbs.TryDequeue(out var urb))
+            return;
+
+        int sendLen = (int)Math.Min(urb.Length, 64);
+        var buf = usbReport64[..sendLen].ToArray();
+        SendRetSubmit(urb.Seqnum, status: 0, actualLength: sendLen, payload: buf, isoDescs: null);
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && _listener != null)
+            {
+                var client = await _listener.AcceptTcpClientAsync(ct);
+                client.NoDelay = true;
+                NovaLog.Info($"USB/IP client connected from {client.Client.RemoteEndPoint}");
+                await HandleClientAsync(client, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested)
+                NovaLog.Error($"USB/IP accept loop error: {ex.Message}");
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
+    {
+        using (client)
+        await using (var stream = client.GetStream())
+        {
+            _stream = stream;
+            try
+            {
+                // Phase 1: OP_REQ_IMPORT (8B header + 32B busid)
+                var header = new byte[8];
+                if (!await ReadExactAsync(stream, header, ct))
+                    return;
+
+                ushort code = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(2, 2));
+                if (code != OpReqImport)
+                {
+                    NovaLog.Warn($"Unexpected USB/IP op code: 0x{code:X4}");
+                    return;
+                }
+
+                var busidBuf = new byte[32];
+                if (!await ReadExactAsync(stream, busidBuf, ct))
+                    return;
+
+                SendOpRepImport(stream);
+                NovaLog.Info($"OP_REQ_IMPORT '{_busId}' accepted; entering URB streaming phase.");
+
+                // Phase 2: URB loop
+                var urbHdr = new byte[48];
+                while (!ct.IsCancellationRequested)
+                {
+                    if (!await ReadExactAsync(stream, urbHdr, ct))
+                        break;
+
+                    uint command = BinaryPrimitives.ReadUInt32BigEndian(urbHdr.AsSpan(0, 4));
+                    uint seqnum = BinaryPrimitives.ReadUInt32BigEndian(urbHdr.AsSpan(4, 4));
+                    uint direction = BinaryPrimitives.ReadUInt32BigEndian(urbHdr.AsSpan(12, 4));
+                    uint ep = BinaryPrimitives.ReadUInt32BigEndian(urbHdr.AsSpan(16, 4));
+
+                    if (command == CmdUnlink)
+                    {
+                        uint unlinkSeq = BinaryPrimitives.ReadUInt32BigEndian(urbHdr.AsSpan(20, 4));
+                        SendRetUnlink(seqnum, -104); // ECONNRESET
+                        _ = unlinkSeq;
+                        continue;
+                    }
+
+                    if (command != CmdSubmit)
+                        continue;
+
+                    uint transferLen = BinaryPrimitives.ReadUInt32BigEndian(urbHdr.AsSpan(24, 4));
+                    int numIsoPackets = BinaryPrimitives.ReadInt32BigEndian(urbHdr.AsSpan(32, 4));
+                    byte[] setup = urbHdr[40..48];
+
+                    byte[]? outPayload = null;
+                    if (direction == 0 && transferLen > 0)
+                    {
+                        outPayload = new byte[transferLen];
+                        if (!await ReadExactAsync(stream, outPayload, ct))
+                            break;
+                    }
+
+                    byte[]? isoDescs = null;
+                    if (numIsoPackets > 0)
+                    {
+                        isoDescs = new byte[numIsoPackets * 16];
+                        if (!await ReadExactAsync(stream, isoDescs, ct))
+                            break;
+                    }
+
+                    if (ep == 0)
+                    {
+                        HandleEp0Control(seqnum, direction, setup, outPayload, transferLen);
+                    }
+                    else if (ep == 4 && direction == 1)
+                    {
+                        // Interrupt IN (HID input reports 0x01)
+                        _pendingInUrbs.Enqueue((seqnum, transferLen));
+                    }
+                    else if (ep == 3 && direction == 0)
+                    {
+                        // Interrupt OUT (HID output reports 0x02)
+                        if (outPayload != null && outPayload.Length > 0)
+                        {
+                            try { GameOutputReportReceived?.Invoke(outPayload); } catch { }
+                        }
+                        SendRetSubmit(seqnum, 0, (int)transferLen, payload: null, isoDescs: null);
+                    }
+                    else if (ep == 1 && direction == 0 && isoDescs != null)
+                    {
+                        // Isochronous OUT (4ch 48 kHz speaker + haptics)
+                        if (outPayload != null && outPayload.Length > 0)
+                        {
+                            try { IsoAudioOutReceived?.Invoke(outPayload); } catch { }
+                        }
+                        CompleteIsoOut(seqnum, (int)transferLen, isoDescs);
+                    }
+                    else if (ep == 2 && direction == 1 && isoDescs != null)
+                    {
+                        // Isochronous IN (2ch 48 kHz microphone — silence fallback)
+                        CompleteIsoIn(seqnum, (int)transferLen, isoDescs);
+                    }
+                    else
+                    {
+                        SendRetSubmit(seqnum, ErrStall, 0, payload: null, isoDescs: null);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException || ex is SocketException || ex is OperationCanceledException)
+            {
+                // Normal disconnect
+            }
+            finally
+            {
+                _stream = null;
+                while (_pendingInUrbs.TryDequeue(out _)) { }
+                NovaLog.Info("USB/IP client disconnected.");
+            }
+        }
+    }
+
+    private void HandleEp0Control(uint seqnum, uint direction, ReadOnlySpan<byte> setup, byte[]? outPayload, uint transferLen)
+    {
+        byte bmRequestType = setup[0];
+        byte bRequest = setup[1];
+        ushort wValue = BinaryPrimitives.ReadUInt16LittleEndian(setup.Slice(2, 2));
+        ushort wIndex = BinaryPrimitives.ReadUInt16LittleEndian(setup.Slice(4, 2));
+        ushort wLength = BinaryPrimitives.ReadUInt16LittleEndian(setup.Slice(6, 2));
+
+        // Standard GET_DESCRIPTOR (device)
+        if (bmRequestType == 0x80 && bRequest == 0x06)
+        {
+            byte descType = (byte)(wValue >> 8);
+            byte descIndex = (byte)(wValue & 0xFF);
+            byte[]? data = descType switch
+            {
+                0x01 => _deviceDesc,
+                0x02 => _configDesc,
+                0x03 => DualSenseDescriptors.BuildStringDescriptor(descIndex, _pid, _serialNumber),
+                _ => null
+            };
+            SendControlReply(seqnum, data, wLength);
+            return;
+        }
+
+        // Standard HID Report Descriptor request (interface)
+        if (bmRequestType == 0x81 && bRequest == 0x06 && (wValue >> 8) == 0x22)
+        {
+            SendControlReply(seqnum, _hidReportDesc, wLength);
+            return;
+        }
+
+        // Standard SET/CLEAR requests (SET_CONFIGURATION, SET_INTERFACE, CLEAR_FEATURE, SET_FEATURE, SET_ADDRESS)
+        if ((bmRequestType & 0x60) == 0x00 && direction == 0 && bRequest is 0x01 or 0x03 or 0x05 or 0x09 or 0x0B)
+        {
+            SendRetSubmit(seqnum, 0, 0, null, null);
+            return;
+        }
+
+        // UAC1 Endpoint sampling frequency (0x0100)
+        if ((bmRequestType is 0xA2 or 0x22) && (wValue >> 8) == 0x01)
+        {
+            if (direction == 1)
+                SendControlReply(seqnum, [0x80, 0xBB, 0x00], wLength); // 48000 Hz LE24
+            else
+                SendRetSubmit(seqnum, 0, (int)transferLen, null, null);
+            return;
+        }
+
+        // UAC1 Interface 0 class requests (mute, volume, unknown -> zeros)
+        if ((bmRequestType is 0xA1 or 0x21) && (wIndex & 0xFF) == 0)
+        {
+            byte selector = (byte)(wValue >> 8);
+            if (direction == 0)
+            {
+                SendRetSubmit(seqnum, 0, (int)transferLen, null, null);
+                return;
+            }
+            if (selector == 0x01) // Mute
+            {
+                SendControlReply(seqnum, [0x00], wLength);
+                return;
+            }
+            if (selector == 0x02) // Volume (s16)
+            {
+                byte[] vol = bRequest switch
+                {
+                    0x81 => [0x00, 0x00], // GET_CUR: 0
+                    0x82 => [0x00, 0xE2], // GET_MIN: -7680 (0xE200)
+                    0x83 => [0x00, 0x00], // GET_MAX: 0
+                    0x84 => [0x00, 0x01], // GET_RES: 256
+                    _ => [0x00, 0x00]
+                };
+                SendControlReply(seqnum, vol, wLength);
+                return;
+            }
+            SendControlReply(seqnum, new byte[wLength], wLength);
+            return;
+        }
+
+        // HID Class requests on Interface 3 (GET_REPORT Feature, SET_REPORT, SET_IDLE)
+        if (bmRequestType == 0xA1 && bRequest == 0x01 && (wValue >> 8) == 0x03)
+        {
+            byte reportId = (byte)(wValue & 0xFF);
+            if (_featureCache.TryGetValue(reportId, out var feat))
+            {
+                SendControlReply(seqnum, feat, wLength);
+            }
+            else
+            {
+                SendRetSubmit(seqnum, ErrStall, 0, null, null);
+            }
+            return;
+        }
+
+        if (bmRequestType == 0x21)
+        {
+            if (bRequest == 0x09 && (wValue >> 8) == 0x02 && outPayload != null)
+            {
+                try { GameOutputReportReceived?.Invoke(outPayload); } catch { }
+            }
+            SendRetSubmit(seqnum, 0, (int)transferLen, null, null);
+            return;
+        }
+
+        SendRetSubmit(seqnum, ErrStall, 0, null, null);
+    }
+
+    private void SendControlReply(uint seqnum, byte[]? data, ushort wLength)
+    {
+        if (data == null || data.Length == 0)
+        {
+            SendRetSubmit(seqnum, ErrStall, 0, null, null);
+            return;
+        }
+        int len = Math.Min(data.Length, wLength);
+        var slice = len == data.Length ? data : data[..len];
+        SendRetSubmit(seqnum, 0, len, slice, null);
+    }
+
+    private void CompleteIsoOut(uint seqnum, int transferLen, byte[] isoDescs)
+    {
+        int packets = isoDescs.Length / 16;
+        // Pace ACK softly (~2.5 ms floor per ISO OUT URB) so usbaudio.sys keeps real-time cadence.
+        long now = Stopwatch.GetTimestamp();
+        long minTicks = (long)(Stopwatch.Frequency * 0.0025);
+        long prev = Interlocked.Read(ref _lastIsoOutDoneTicks);
+        if (prev != 0 && (now - prev) < minTicks)
+        {
+            int waitMs = Math.Max(1, (int)((minTicks - (now - prev)) * 1000 / Stopwatch.Frequency));
+            Thread.Sleep(waitMs);
+        }
+        Interlocked.Exchange(ref _lastIsoOutDoneTicks, Stopwatch.GetTimestamp());
+
+        var replyIso = new byte[isoDescs.Length];
+        for (int i = 0; i < packets; i++)
+        {
+            int o = i * 16;
+            uint pktLen = BinaryPrimitives.ReadUInt32BigEndian(isoDescs.AsSpan(o + 4, 4));
+            isoDescs.AsSpan(o, 8).CopyTo(replyIso.AsSpan(o, 8)); // offset, length
+            BinaryPrimitives.WriteUInt32BigEndian(replyIso.AsSpan(o + 8, 4), pktLen); // actual_length
+            BinaryPrimitives.WriteUInt32BigEndian(replyIso.AsSpan(o + 12, 4), 0); // status = OK
+        }
+
+        SendRetSubmit(seqnum, 0, transferLen, payload: null, isoDescs: replyIso, errorCount: 0, numberOfPackets: packets);
+    }
+
+    private void CompleteIsoIn(uint seqnum, int transferLen, byte[] isoDescs)
+    {
+        int packets = isoDescs.Length / 16;
+        long now = Stopwatch.GetTimestamp();
+        long targetTicks = (long)(Stopwatch.Frequency * (Math.Max(1, packets) * 0.001));
+        long prev = Interlocked.Read(ref _lastIsoInDoneTicks);
+        if (prev != 0 && (now - prev) < targetTicks)
+        {
+            int waitMs = (int)((targetTicks - (now - prev)) * 1000 / Stopwatch.Frequency);
+            if (waitMs > 0) Thread.Sleep(waitMs);
+        }
+        Interlocked.Exchange(ref _lastIsoInDoneTicks, Stopwatch.GetTimestamp());
+
+        var replyIso = new byte[isoDescs.Length];
+        for (int i = 0; i < packets; i++)
+        {
+            int o = i * 16;
+            uint pktLen = BinaryPrimitives.ReadUInt32BigEndian(isoDescs.AsSpan(o + 4, 4));
+            isoDescs.AsSpan(o, 8).CopyTo(replyIso.AsSpan(o, 8));
+            BinaryPrimitives.WriteUInt32BigEndian(replyIso.AsSpan(o + 8, 4), pktLen);
+            BinaryPrimitives.WriteUInt32BigEndian(replyIso.AsSpan(o + 12, 4), 0);
+        }
+
+        // Send silent 48 kHz stereo mic frames.
+        SendRetSubmit(seqnum, 0, transferLen, payload: new byte[transferLen], isoDescs: replyIso, errorCount: 0, numberOfPackets: packets);
+    }
+
+    private void SendOpRepImport(NetworkStream stream)
+    {
+        var resp = new byte[8 + 312];
+        BinaryPrimitives.WriteUInt16BigEndian(resp.AsSpan(0, 2), UsbipVersion);
+        BinaryPrimitives.WriteUInt16BigEndian(resp.AsSpan(2, 2), OpRepImport);
+        BinaryPrimitives.WriteUInt32BigEndian(resp.AsSpan(4, 4), 0); // ST_OK
+
+        // usbip_usb_device (312 bytes)
+        var pathBytes = System.Text.Encoding.ASCII.GetBytes($"/sys/devices/novasense/{_busId}");
+        pathBytes.CopyTo(resp.AsSpan(8));
+        var busidBytes = System.Text.Encoding.ASCII.GetBytes(_busId);
+        busidBytes.CopyTo(resp.AsSpan(8 + 256));
+
+        int meta = 8 + 256 + 32; // offset 296
+        BinaryPrimitives.WriteUInt32BigEndian(resp.AsSpan(meta + 0, 4), 1); // busnum
+        BinaryPrimitives.WriteUInt32BigEndian(resp.AsSpan(meta + 4, 4), _devNum); // devnum
+        BinaryPrimitives.WriteUInt32BigEndian(resp.AsSpan(meta + 8, 4), DualSenseDescriptors.UsbSpeedHigh); // High Speed (480 Mbps)!
+        BinaryPrimitives.WriteUInt16BigEndian(resp.AsSpan(meta + 12, 2), DualSenseDescriptors.VendorSony);
+        BinaryPrimitives.WriteUInt16BigEndian(resp.AsSpan(meta + 14, 2), _pid);
+        BinaryPrimitives.WriteUInt16BigEndian(resp.AsSpan(meta + 16, 2), 0x0100); // bcdDevice
+        resp[meta + 18] = 0; // bDeviceClass
+        resp[meta + 19] = 0; // bDeviceSubClass
+        resp[meta + 20] = 0; // bDeviceProtocol
+        resp[meta + 21] = 1; // bConfigurationValue
+        resp[meta + 22] = 1; // bNumConfigurations
+        resp[meta + 23] = 4; // bNumInterfaces
+
+        stream.Write(resp);
+        stream.Flush();
+    }
+
+    private void SendRetSubmit(uint seqnum, int status, int actualLength, byte[]? payload, byte[]? isoDescs, int errorCount = 0, int numberOfPackets = 0)
+    {
+        var stream = _stream;
+        if (stream == null)
+            return;
+
+        int total = 48 + (payload?.Length ?? 0) + (isoDescs?.Length ?? 0);
+        var buf = new byte[total];
+        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(0, 4), RetSubmit);
+        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(4, 4), seqnum);
+        BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(20, 4), status);
+        BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(24, 4), actualLength);
+        BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(32, 4), numberOfPackets);
+        BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(36, 4), errorCount);
+
+        int offset = 48;
+        if (payload != null && payload.Length > 0)
+        {
+            payload.CopyTo(buf.AsSpan(offset));
+            offset += payload.Length;
+        }
+        if (isoDescs != null && isoDescs.Length > 0)
+        {
+            isoDescs.CopyTo(buf.AsSpan(offset));
+        }
+
+        lock (_sendLock)
+        {
+            try
+            {
+                stream.Write(buf);
+            }
+            catch
+            {
+                // Client disconnected
+            }
+        }
+    }
+
+    private void SendRetUnlink(uint seqnum, int status)
+    {
+        var stream = _stream;
+        if (stream == null)
+            return;
+
+        var buf = new byte[48];
+        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(0, 4), RetUnlink);
+        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(4, 4), seqnum);
+        BinaryPrimitives.WriteInt32BigEndian(buf.AsSpan(20, 4), status);
+        lock (_sendLock)
+        {
+            try { stream.Write(buf); } catch { }
+        }
+    }
+
+    private static async Task<bool> ReadExactAsync(NetworkStream stream, byte[] buffer, CancellationToken ct)
+    {
+        int read = 0;
+        while (read < buffer.Length)
+        {
+            int n = await stream.ReadAsync(buffer.AsMemory(read, buffer.Length - read), ct);
+            if (n <= 0)
+                return false;
+            read += n;
+        }
+        return true;
+    }
+
+    private static async Task<int> AttachLoopbackAsync(int tcpPort, string busId, CancellationToken ct)
+    {
+        if (!System.IO.File.Exists(UsbipExePath))
+        {
+            NovaLog.Error($"usbip.exe not found at {UsbipExePath}");
+            return 0;
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = UsbipExePath,
+                Arguments = $"--tcp-port {tcpPort} attach -r 127.0.0.1 -b {busId} --terse --once",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc == null) return 0;
+
+            string stdout = await proc.StandardOutput.ReadToEndAsync(ct);
+            string stderr = await proc.StandardError.ReadToEndAsync(ct);
+            await proc.WaitForExitAsync(ct);
+
+            if (proc.ExitCode == 0)
+            {
+                var line = stdout.Trim();
+                if (int.TryParse(line, out int portNum) && portNum > 0)
+                    return portNum;
+                // Fallback: extract trailing integer from any verbose message
+                var digits = new string(line.Where(char.IsDigit).ToArray());
+                if (int.TryParse(digits, out int parsed) && parsed > 0)
+                    return parsed;
+                return 1;
+            }
+
+            NovaLog.Warn($"usbip attach exit {proc.ExitCode}: {stderr.Trim()} {stdout.Trim()}");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            NovaLog.Warn($"usbip attach exception: {ex.Message}");
+            return 0;
+        }
+    }
+
+    public static void DetachPort(int port)
+    {
+        if (port <= 0 || !System.IO.File.Exists(UsbipExePath))
+            return;
+
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = UsbipExePath,
+                Arguments = $"detach -p {port}",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            proc?.WaitForExit(3000);
+        }
+        catch { }
+    }
+
+    public static void DetachAllPorts()
+    {
+        if (!System.IO.File.Exists(UsbipExePath))
+            return;
+
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = UsbipExePath,
+                Arguments = "detach --all",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            proc?.WaitForExit(3000);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        try { _cts?.Cancel(); } catch { }
+        if (AttachedPort > 0)
+        {
+            DetachPort(AttachedPort);
+            AttachedPort = 0;
+        }
+        try { _listener?.Stop(); } catch { }
+        try { _acceptTask?.Wait(1000); } catch { }
+        _cts?.Dispose();
+    }
+}

@@ -1,0 +1,854 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using Brush = System.Windows.Media.Brush;
+using Button = System.Windows.Controls.Button;
+using CheckBox = System.Windows.Controls.CheckBox;
+using Color = System.Windows.Media.Color;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using NovaSense.App.Helpers;
+using NovaSense.Core.Bridge;
+using NovaSense.Core.Config;
+using NovaSense.Core.Diagnostics;
+using NovaSense.Core.Features;
+using NovaSense.Core.Logging;
+using NovaSense.Core.Native;
+
+namespace NovaSense.App;
+
+public partial class MainWindow : Window
+{
+    private readonly NovaBridgeController _bridge;
+    private bool _loading;
+    private bool _allowClose;
+    private readonly StringBuilder _logBuilder = new();
+    private readonly Ellipse[] _ledDots;
+
+    public MainWindow(NovaBridgeController bridge)
+    {
+        _bridge = bridge;
+        _loading = true;
+        InitializeComponent();
+
+        _ledDots = [LedDot0, LedDot1, LedDot2, LedDot3, LedDot4];
+
+        SourceInitialized += (_, _) =>
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            Win32Hid.EnableDarkTitleBar(hwnd);
+        };
+
+        LightModeCombo.ItemsSource = Enum.GetValues<LightbarMode>();
+        PlayerLedCombo.ItemsSource = Enum.GetValues<PlayerLedMode>();
+        LeftTriggerCombo.ItemsSource = Enum.GetValues<TriggerEffectPreset>();
+        RightTriggerCombo.ItemsSource = Enum.GetValues<TriggerEffectPreset>();
+        LeftCurveCombo.ItemsSource = Enum.GetValues<StickResponseCurve>();
+        RightCurveCombo.ItemsSource = Enum.GetValues<StickResponseCurve>();
+        GyroActivationCombo.ItemsSource = Enum.GetValues<GyroActivationMode>();
+        MicLedStyleCombo.ItemsSource = Enum.GetValues<MicMuteLedStyle>();
+        MultiPadPolicyCombo.ItemsSource = Enum.GetValues<MultiPadAudioPolicy>();
+
+        SyncFromSettings();
+        RefreshDriverHealth();
+        ApplyStatus(_bridge.CurrentStatus);
+
+        foreach (var entry in NovaLog.Snapshot())
+            AppendLogLine(entry);
+        NovaLog.EntryAdded += entry => Dispatcher.BeginInvoke(() => AppendLogLine(entry));
+    }
+
+    public void AllowClose() => _allowClose = true;
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        if (!_allowClose)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+        base.OnClosing(e);
+    }
+
+    private void OnNavChecked(object sender, RoutedEventArgs e)
+    {
+        if (PageOverview == null) return;
+
+        PageOverview.Visibility = NavOverview.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PageLightbar.Visibility = NavLightbar.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PageTriggers.Visibility = NavTriggers.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PageTouchpad.Visibility = NavTouchpad.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PageShortcuts.Visibility = NavShortcuts.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PageProfiles.Visibility = NavProfiles.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PageDiagnostics.Visibility = NavDiagnostics.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+
+        (string title, string sub) = NavOverview.IsChecked == true ? ("Overview", "Live wireless USB bridge status, battery telemetry, and instant controls.")
+            : NavLightbar.IsChecked == true ? ("Lightbar & LEDs", "Customize RGB lighting effects, audio reactivity, and symmetrical 5-LED indicators.")
+            : NavTriggers.IsChecked == true ? ("Triggers & Sticks", "Configure hardware L2/R2 adaptive force feedback and analog stick response curves.")
+            : NavTouchpad.IsChecked == true ? ("Touchpad & Gyro", "Laptop-style touchpad gestures and 6-axis IMU gyro-to-mouse aiming.")
+            : NavShortcuts.IsChecked == true ? ("Shortcuts & Power", "Idle Bluetooth auto-sleep, quick power-off, Windows mic sync, and couch chords.")
+            : NavProfiles.IsChecked == true ? ("Profiles & Multi-Pad", "Per-app automatic profile switching and up-to-5 Bluetooth controller bandwidth tuning.")
+            : ("Diagnostics & Drivers", "Live stick, trigger, touchpad, IMU visualizer, driver health, and bridge log.");
+
+        PageTitleText.Text = title;
+        PageSubtitleText.Text = sub;
+    }
+
+    public void SyncFromSettings()
+    {
+        _loading = true;
+        try
+        {
+            var s = _bridge.Settings;
+
+            // Overview Quick Controls
+            QuickTouchpadCheck.IsChecked = s.TouchpadMouseEnabled;
+            QuickGyroCheck.IsChecked = s.GyroMouseEnabled;
+            QuickMicSyncCheck.IsChecked = s.SyncWindowsMicMute;
+            QuickAudioHapticsCheck.IsChecked = s.EnableAudioHaptics;
+            bool autoStart = StartupRegistry.IsEnabled();
+            QuickAutoStartCheck.IsChecked = autoStart;
+
+            // Lightbar Studio
+            LightModeCombo.SelectedItem = s.LightbarMode;
+            PlayerLedCombo.SelectedItem = s.PlayerLedMode;
+            YieldToGameCheck.IsChecked = s.YieldToGameLightbar;
+            RedSlider.Value = s.LightbarR;
+            GreenSlider.Value = s.LightbarG;
+            BlueSlider.Value = s.LightbarB;
+            BrightnessSlider.Value = s.LightbarBrightness;
+            SpeedSlider.Value = s.BreathingSpeedHz;
+            UpdateLightLabels();
+
+            // Triggers & Sticks
+            YieldTriggersCheck.IsChecked = s.YieldToGameTriggers;
+            LinkTriggersCheck.IsChecked = s.LinkTriggers;
+            LeftTriggerCombo.SelectedItem = s.LeftTriggerPreset;
+            RightTriggerCombo.SelectedItem = s.LinkTriggers ? s.LeftTriggerPreset : s.RightTriggerPreset;
+            LeftTrigStartSlider.Value = s.LeftTriggerStart;
+            LeftTrigStrSlider.Value = s.LeftTriggerStrength;
+            RightTrigStartSlider.Value = s.LinkTriggers ? s.LeftTriggerStart : s.RightTriggerStart;
+            RightTrigStrSlider.Value = s.LinkTriggers ? s.LeftTriggerStrength : s.RightTriggerStrength;
+            TriggerHzSlider.Value = s.TriggerVibrationHz;
+            RightTriggerCard.Opacity = s.LinkTriggers ? 0.55 : 1.0;
+            RightTriggerCard.IsEnabled = !s.LinkTriggers;
+            UpdateTriggerLabels();
+
+            LeftCurveCombo.SelectedItem = s.LeftStickCurve;
+            RightCurveCombo.SelectedItem = s.RightStickCurve;
+            LeftDzSlider.Value = s.LeftStickDeadzone;
+            LeftAntiDzSlider.Value = s.LeftStickAntiDeadzone;
+            RightDzSlider.Value = s.RightStickDeadzone;
+            RightAntiDzSlider.Value = s.RightStickAntiDeadzone;
+            UpdateStickLabels();
+
+            // Touchpad & Gyro
+            TouchpadEnabledCheck.IsChecked = s.TouchpadMouseEnabled;
+            TapToClickCheck.IsChecked = s.TapToClick;
+            TapAndDragCheck.IsChecked = s.TapAndDrag;
+            TwoFingerRightClickCheck.IsChecked = s.TwoFingerRightClick;
+            TwoFingerScrollCheck.IsChecked = s.TwoFingerScroll;
+            NaturalScrollCheck.IsChecked = s.NaturalScroll;
+            RightZoneClickCheck.IsChecked = s.RightZonePhysicalClick;
+            SuppressInGamesCheck.IsChecked = s.SuppressTouchpadInGames;
+            ToggleChordCheck.IsChecked = s.EnableToggleChord;
+            CursorSensSlider.Value = s.CursorSensitivity;
+            ScrollSensSlider.Value = s.ScrollSensitivity;
+            CursorSensVal.Text = $"{s.CursorSensitivity:0.00}x";
+            ScrollSensVal.Text = $"{s.ScrollSensitivity:0.00}x";
+
+            GyroEnabledCheck.IsChecked = s.GyroMouseEnabled;
+            GyroActivationCombo.SelectedItem = s.GyroActivation;
+            GyroSensXSlider.Value = s.GyroSensitivityX;
+            GyroSensYSlider.Value = s.GyroSensitivityY;
+            GyroSmoothSlider.Value = s.GyroSmoothing;
+            GyroDzSlider.Value = s.GyroDeadzone;
+            UpdateGyroLabels();
+
+            // Shortcuts & Power
+            IdleOffSlider.Value = s.IdleAutoOffMinutes;
+            IdleOffVal.Text = s.IdleAutoOffMinutes == 0 ? "Off" : $"{s.IdleAutoOffMinutes} min";
+            PowerOffChordCheck.IsChecked = s.EnablePowerOffChord;
+            LowBatteryAlertCheck.IsChecked = s.LowBatteryAlert;
+            SyncMicCheck.IsChecked = s.SyncWindowsMicMute;
+            MicLedStyleCombo.SelectedItem = s.MicMuteLedStyle;
+            MediaShortcutsCheck.IsChecked = s.EnableMediaShortcuts;
+
+            // Profiles & Multi-Pad
+            MultiPadPolicyCombo.SelectedItem = s.MultiPadAudioPolicy;
+            MaxPadsSlider.Value = s.MaxControllers;
+            MaxPadsVal.Text = s.MaxControllers.ToString();
+            AutoProfilesCheck.IsChecked = s.EnableAutoProfiles;
+            RebuildProfileList();
+
+            // Diagnostics & System
+            AudioHapticsCheck.IsChecked = s.EnableAudioHaptics;
+            RumbleSynthCheck.IsChecked = s.EnableRumbleSynth;
+            HidHideCheck.IsChecked = s.EnableHidHide;
+            RealtimeHzCheck.IsChecked = s.Realtime1000Hz;
+            AutoStartCheck.IsChecked = autoStart;
+            StartMinCheck.IsChecked = s.StartMinimizedToTray;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    public void ApplyStatus(BridgeStatusSnapshot snap)
+    {
+        // Header Badges
+        HeaderStatusDot.Fill = new SolidColorBrush(snap.IsConnected
+            ? (snap.IsUsbAttached ? Color.FromRgb(52, 211, 153) : Color.FromRgb(251, 191, 36))
+            : Color.FromRgb(100, 114, 143));
+        HeaderProfileText.Text = $"Profile: {snap.ActiveProfileName}";
+        HzBadgeText.Text = snap.IsConnected ? $"{snap.PollingRateHz} Hz" : "-- Hz";
+        HeaderPowerOffBtn.IsEnabled = snap.IsConnected;
+
+        // Overview Card
+        ControllerNameText.Text = snap.ControllerName;
+        StateLabelText.Text = snap.StateLabel;
+        BatteryPercentText.Text = snap.IsConnected ? $"{snap.BatteryPercent}%" : "--%";
+        BatteryStateText.Text = !snap.IsConnected ? "" : snap.IsFull ? "FULL" : snap.IsCharging ? "CHARGING" : "";
+        BatteryEtaText.Text = snap.IsConnected ? snap.EstimatedTimeRemaining : "";
+        BatteryBar.Value = snap.IsConnected ? snap.BatteryPercent : 0;
+        BatteryBar.Foreground = new SolidColorBrush(
+            snap.IsCharging ? Color.FromRgb(34, 211, 238)
+            : snap.BatteryPercent <= 20 ? Color.FromRgb(251, 113, 133)
+            : snap.BatteryPercent <= 50 ? Color.FromRgb(251, 191, 36)
+            : Color.FromRgb(52, 211, 153));
+
+        UsbStatusText.Text = snap.IsUsbAttached ? $"USB/IP: Port {snap.UsbPort} (480 Mbps)" : "USB/IP: Waiting";
+        HidHideStatusText.Text = $"HidHide: {snap.HidHideStatus}";
+        AudioStatusText.Text = snap.IsSpeakerStreaming
+            ? "HD Haptics + Speaker LIVE"
+            : snap.IsHapticsStreaming
+                ? (snap.UsingCompact33Mode ? "Compact 0x33 Haptics LIVE" : "HD Haptics LIVE")
+                : "Haptics: Standby";
+        BtBandwidthBadge.Text = $"BT: {snap.AudioBandwidthLabel}";
+        MacSubtitleText.Text = snap.IsConnected ? snap.MacAddress : "";
+
+        // Lightbar & 5 Physical Player LED Preview
+        LightPreviewBorder.Background = new SolidColorBrush(Color.FromRgb(snap.ActiveLightR, snap.ActiveLightG, snap.ActiveLightB));
+        byte ledMask = snap.IsConnected
+            ? LightbarEngine.ComputePlayerLeds(_bridge.Settings.PlayerLedMode, snap.BatteryPercent, snap.SelectedSlotIndex)
+            : (byte)0;
+        for (int i = 0; i < 5; i++)
+        {
+            bool lit = (ledMask & (1 << i)) != 0;
+            _ledDots[i].Fill = new SolidColorBrush(lit ? Color.FromRgb(245, 250, 255) : Color.FromRgb(42, 50, 72));
+        }
+
+        // Overview Live VU & Telemetry
+        OverviewHapL.Value = snap.HapticsPeakLeft * 100.0;
+        OverviewHapR.Value = snap.HapticsPeakRight * 100.0;
+        OverviewSpkL.Value = snap.SpeakerPeakLeft * 100.0;
+        OverviewSpkR.Value = snap.SpeakerPeakRight * 100.0;
+        OverviewMicBadge.Text = snap.IsMicMuted ? "Mic: MUTED (Orange LED)" : "Mic: Live";
+        OverviewMicBadge.Foreground = new SolidColorBrush(snap.IsMicMuted ? Color.FromRgb(251, 146, 60) : Color.FromRgb(146, 160, 188));
+        OverviewIdleBadge.Text = snap.IsConnected ? $"Idle: {snap.IdleSeconds}s" : "Idle: --";
+
+        // Multi-Pad Bandwidth Meter & Foreground App
+        ConnectedCountBadge.Text = $"{snap.ConnectedCount} / {_bridge.Settings.MaxControllers}";
+        BtBandwidthBar.Value = Math.Min(1800, snap.EstimatedBluetoothKbps);
+        BtBandwidthText.Text = $"{snap.EstimatedBluetoothKbps} / 1800 kbps";
+        BtBandwidthBar.Foreground = new SolidColorBrush(
+            snap.EstimatedBluetoothKbps < 900 ? Color.FromRgb(52, 211, 153)
+            : snap.EstimatedBluetoothKbps < 1450 ? Color.FromRgb(251, 191, 36)
+            : Color.FromRgb(251, 113, 133));
+        ForegroundAppText.Text = string.IsNullOrEmpty(snap.ForegroundProcessName)
+            ? "Foreground process: --"
+            : $"Foreground process: {snap.ForegroundProcessName}.exe  •  Active profile: {snap.ActiveProfileName}";
+
+        // Sidebar Multi-Controller Slot List
+        RenderSlotList(snap);
+
+        // Diagnostics Canvas Visualizer (only update when visible for low CPU)
+        if (PageDiagnostics.Visibility == Visibility.Visible && snap.LiveInput != null)
+        {
+            UpdateDiagnosticsVisuals(snap.LiveInput);
+        }
+    }
+
+    private void RenderSlotList(BridgeStatusSnapshot snap)
+    {
+        NoPadsHintText.Visibility = snap.Slots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SlotListPanel.Children.Clear();
+
+        foreach (var slot in snap.Slots)
+        {
+            bool selected = slot.SlotIndex == snap.SelectedSlotIndex;
+            var (cr, cg, cb) = LightbarEngine.GetSlotColor(slot.SlotIndex);
+            var btn = new Button
+            {
+                Background = new SolidColorBrush(selected ? Color.FromRgb(28, 39, 64) : Color.FromRgb(20, 25, 38)),
+                BorderBrush = new SolidColorBrush(selected ? Color.FromRgb(62, 139, 255) : Color.FromRgb(35, 43, 64)),
+                Padding = new Thickness(9, 7, 9, 7),
+                Margin = new Thickness(0, 0, 0, 5),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch
+            };
+
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var dot = new Ellipse
+            {
+                Width = 9,
+                Height = 9,
+                Fill = new SolidColorBrush(Color.FromRgb(cr, cg, cb)),
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(dot, 0);
+
+            var name = new TextBlock
+            {
+                Text = $"P{slot.SlotIndex + 1} • {(slot.ControllerName.Contains("Edge") ? "Edge" : "DualSense")}",
+                FontSize = 11.5,
+                Foreground = (Brush)FindResource("TextPrimary"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(name, 1);
+
+            var bat = new TextBlock
+            {
+                Text = slot.IsCharging ? $"⚡{slot.BatteryPercent}%" : $"{slot.BatteryPercent}%",
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(slot.BatteryPercent <= 20 ? Color.FromRgb(251, 113, 133) : Color.FromRgb(52, 211, 153)),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(bat, 2);
+
+            row.Children.Add(dot);
+            row.Children.Add(name);
+            row.Children.Add(bat);
+            btn.Content = row;
+            int idx = slot.SlotIndex;
+            btn.Click += (_, _) => _bridge.SelectSlot(idx);
+            SlotListPanel.Children.Add(btn);
+        }
+    }
+
+    private void UpdateDiagnosticsVisuals(NovaSense.Core.Protocol.DualSenseInputState input)
+    {
+        // Sticks
+        double lx = (input.LeftStickX / 255.0) * 98.0;
+        double ly = (input.LeftStickY / 255.0) * 98.0;
+        Canvas.SetLeft(LeftStickDot, lx);
+        Canvas.SetTop(LeftStickDot, ly);
+        LeftStickText.Text = $"{input.LeftStickX}, {input.LeftStickY}";
+
+        double lDzPx = Math.Max(4, _bridge.Settings.LeftStickDeadzone * 104.0);
+        LeftDzRing.Width = lDzPx;
+        LeftDzRing.Height = lDzPx;
+        Canvas.SetLeft(LeftDzRing, (110 - lDzPx) / 2.0);
+        Canvas.SetTop(LeftDzRing, (110 - lDzPx) / 2.0);
+
+        double rx = (input.RightStickX / 255.0) * 98.0;
+        double ry = (input.RightStickY / 255.0) * 98.0;
+        Canvas.SetLeft(RightStickDot, rx);
+        Canvas.SetTop(RightStickDot, ry);
+        RightStickText.Text = $"{input.RightStickX}, {input.RightStickY}";
+
+        double rDzPx = Math.Max(4, _bridge.Settings.RightStickDeadzone * 104.0);
+        RightDzRing.Width = rDzPx;
+        RightDzRing.Height = rDzPx;
+        Canvas.SetLeft(RightDzRing, (110 - rDzPx) / 2.0);
+        Canvas.SetTop(RightDzRing, (110 - rDzPx) / 2.0);
+
+        // Triggers
+        L2Bar.Value = input.LeftTrigger;
+        R2Bar.Value = input.RightTrigger;
+        L2ValText.Text = $"L2: {(int)Math.Round(input.LeftTrigger / 255.0 * 100)}%";
+        R2ValText.Text = $"R2: {(int)Math.Round(input.RightTrigger / 255.0 * 100)}%";
+
+        // Touchpad 2-Finger XY
+        double tpW = Math.Max(140, TouchpadCanvas.ActualWidth);
+        double tpH = Math.Max(90, TouchpadCanvas.ActualHeight);
+        UpdateTouchDot(TouchDot0, input.Touch0, tpW, tpH);
+        UpdateTouchDot(TouchDot1, input.Touch1, tpW, tpH);
+
+        GyroReadoutText.Text = $"Gyro X:{input.GyroX,6}  Y:{input.GyroY,6}  Z:{input.GyroZ,6}";
+    }
+
+    private static void UpdateTouchDot(Ellipse dot, NovaSense.Core.Protocol.TouchPoint tp, double w, double h)
+    {
+        if (!tp.Active)
+        {
+            dot.Visibility = Visibility.Collapsed;
+            return;
+        }
+        dot.Visibility = Visibility.Visible;
+        double x = (tp.X / (double)NovaSense.Core.Protocol.DualSenseInputState.TouchpadMaxX) * (w - 14);
+        double y = (tp.Y / (double)NovaSense.Core.Protocol.DualSenseInputState.TouchpadMaxY) * (h - 14);
+        Canvas.SetLeft(dot, Math.Clamp(x, 0, w - 14));
+        Canvas.SetTop(dot, Math.Clamp(y, 0, h - 14));
+    }
+
+    private void RebuildProfileList()
+    {
+        if (ProfileListPanel == null) return;
+        ProfileListPanel.Children.Clear();
+
+        if (_bridge.Settings.Profiles.Count == 0)
+        {
+            ProfileListPanel.Children.Add(new TextBlock
+            {
+                Text = "No per-app profiles yet. Add one above to auto-switch lightbar, triggers, or trackpad mode when an app is focused.",
+                FontSize = 12,
+                Foreground = (Brush)FindResource("TextMuted"),
+                TextWrapping = TextWrapping.Wrap
+            });
+            return;
+        }
+
+        foreach (var profile in _bridge.Settings.Profiles.ToList())
+        {
+            var card = new Border
+            {
+                Background = (Brush)FindResource("CardAltBrush"),
+                BorderBrush = (Brush)FindResource("BorderBrush"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 8, 12, 8),
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var toggle = new CheckBox
+            {
+                IsChecked = profile.Enabled,
+                Margin = new Thickness(0, 0, 10, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            toggle.Checked += (_, _) => { profile.Enabled = true; _bridge.Settings.Save(); _bridge.NotifySettingsChanged(); };
+            toggle.Unchecked += (_, _) => { profile.Enabled = false; _bridge.Settings.Save(); _bridge.NotifySettingsChanged(); };
+            Grid.SetColumn(toggle, 0);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            info.Children.Add(new TextBlock { Text = $"{profile.Name}  ({profile.NormalizedProcessName}.exe)", FontSize = 12.5, FontWeight = FontWeights.SemiBold });
+            string summary = $"Trackpad: {(profile.TouchpadMouseEnabled == true ? "ON" : "OFF")} • Gyro: {(profile.GyroMouseEnabled == true ? "ON" : "OFF")} • Lightbar: {profile.LightbarMode} • L2/R2: {profile.LeftTriggerPreset}/{profile.RightTriggerPreset}";
+            info.Children.Add(new TextBlock { Text = summary, FontSize = 11, Foreground = (Brush)FindResource("TextSecondary") });
+            Grid.SetColumn(info, 1);
+
+            var delBtn = new Button
+            {
+                Content = "Remove",
+                Style = (Style)FindResource("DangerButton"),
+                Padding = new Thickness(10, 4, 10, 4)
+            };
+            delBtn.Click += (_, _) =>
+            {
+                _bridge.Settings.Profiles.Remove(profile);
+                _bridge.Settings.Save();
+                _bridge.NotifySettingsChanged();
+                RebuildProfileList();
+            };
+            Grid.SetColumn(delBtn, 2);
+
+            grid.Children.Add(toggle);
+            grid.Children.Add(info);
+            grid.Children.Add(delBtn);
+            card.Child = grid;
+            ProfileListPanel.Children.Add(card);
+        }
+    }
+
+    private void RefreshDriverHealth()
+    {
+        var report = DriverHealthChecker.Check();
+        UsbIpHealthDot.Fill = new SolidColorBrush(report.UsbIpInstalled ? Color.FromRgb(52, 211, 153) : Color.FromRgb(251, 113, 133));
+        UsbIpHealthText.Text = $"usbip-win2: {report.UsbIpDetails}";
+        HidHideHealthDot.Fill = new SolidColorBrush(report.HidHideInstalled ? Color.FromRgb(52, 211, 153) : Color.FromRgb(251, 113, 133));
+        HidHideHealthText.Text = $"HidHide: {report.HidHideDetails}";
+        DotNetHealthText.Text = $".NET Runtime: {report.DotNetVersion}";
+    }
+
+    // ==================== EVENT HANDLERS ====================
+
+    private void OnQuickToggleChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.TouchpadMouseEnabled = QuickTouchpadCheck.IsChecked == true;
+        s.GyroMouseEnabled = QuickGyroCheck.IsChecked == true;
+        s.SyncWindowsMicMute = QuickMicSyncCheck.IsChecked == true;
+        s.EnableAudioHaptics = QuickAudioHapticsCheck.IsChecked == true;
+        s.Save();
+        SyncFromSettings();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnLightSettingChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        if (LightModeCombo.SelectedItem is LightbarMode lm) s.LightbarMode = lm;
+        if (PlayerLedCombo.SelectedItem is PlayerLedMode pm) s.PlayerLedMode = pm;
+        s.YieldToGameLightbar = YieldToGameCheck.IsChecked == true;
+        s.Save();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnLightSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.LightbarR = (byte)Math.Round(RedSlider.Value);
+        s.LightbarG = (byte)Math.Round(GreenSlider.Value);
+        s.LightbarB = (byte)Math.Round(BlueSlider.Value);
+        s.LightbarBrightness = (int)Math.Round(BrightnessSlider.Value);
+        s.BreathingSpeedHz = SpeedSlider.Value;
+        s.RainbowSpeedHz = Math.Clamp(SpeedSlider.Value * 0.28, 0.05, 1.0);
+        UpdateLightLabels();
+        s.Save();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnColorPresetClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string tag) return;
+        var parts = tag.Split(',');
+        if (parts.Length != 3) return;
+        byte r = byte.Parse(parts[0]), g = byte.Parse(parts[1]), b = byte.Parse(parts[2]);
+
+        _loading = true;
+        RedSlider.Value = r;
+        GreenSlider.Value = g;
+        BlueSlider.Value = b;
+        if (_bridge.Settings.LightbarMode is not (LightbarMode.Breathing or LightbarMode.AudioReactive))
+            LightModeCombo.SelectedItem = LightbarMode.Solid;
+        _loading = false;
+
+        var s = _bridge.Settings;
+        if (LightModeCombo.SelectedItem is LightbarMode lm) s.LightbarMode = lm;
+        s.LightbarR = r;
+        s.LightbarG = g;
+        s.LightbarB = b;
+        UpdateLightLabels();
+        s.Save();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void UpdateLightLabels()
+    {
+        if (RedVal == null || GreenVal == null || BlueVal == null || BrightnessVal == null || SpeedVal == null) return;
+        RedVal.Text = ((int)RedSlider.Value).ToString();
+        GreenVal.Text = ((int)GreenSlider.Value).ToString();
+        BlueVal.Text = ((int)BlueSlider.Value).ToString();
+        BrightnessVal.Text = $"{(int)BrightnessSlider.Value}%";
+        SpeedVal.Text = $"{SpeedSlider.Value:0.00}Hz";
+    }
+
+    private void OnTriggerSettingChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.YieldToGameTriggers = YieldTriggersCheck.IsChecked == true;
+        s.LinkTriggers = LinkTriggersCheck.IsChecked == true;
+        if (LeftTriggerCombo.SelectedItem is TriggerEffectPreset lp) s.LeftTriggerPreset = lp;
+        if (RightTriggerCombo.SelectedItem is TriggerEffectPreset rp) s.RightTriggerPreset = s.LinkTriggers ? s.LeftTriggerPreset : rp;
+        RightTriggerCard.Opacity = s.LinkTriggers ? 0.55 : 1.0;
+        RightTriggerCard.IsEnabled = !s.LinkTriggers;
+        s.Save();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnTriggerSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.LeftTriggerStart = (int)Math.Round(LeftTrigStartSlider.Value);
+        s.LeftTriggerStrength = (int)Math.Round(LeftTrigStrSlider.Value);
+        s.RightTriggerStart = s.LinkTriggers ? s.LeftTriggerStart : (int)Math.Round(RightTrigStartSlider.Value);
+        s.RightTriggerStrength = s.LinkTriggers ? s.LeftTriggerStrength : (int)Math.Round(RightTrigStrSlider.Value);
+        s.TriggerVibrationHz = (int)Math.Round(TriggerHzSlider.Value);
+        UpdateTriggerLabels();
+        s.Save();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void UpdateTriggerLabels()
+    {
+        if (LeftTrigStartVal == null || TriggerHzVal == null) return;
+        LeftTrigStartVal.Text = ((int)LeftTrigStartSlider.Value).ToString();
+        LeftTrigStrVal.Text = ((int)LeftTrigStrSlider.Value).ToString();
+        RightTrigStartVal.Text = ((int)RightTrigStartSlider.Value).ToString();
+        RightTrigStrVal.Text = ((int)RightTrigStrSlider.Value).ToString();
+        TriggerHzVal.Text = $"{(int)TriggerHzSlider.Value} Hz";
+    }
+
+    private void OnTestTriggersClick(object sender, RoutedEventArgs e) => _bridge.TriggerTestPulse();
+
+    private void OnStickSettingChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        if (LeftCurveCombo.SelectedItem is StickResponseCurve lc) s.LeftStickCurve = lc;
+        if (RightCurveCombo.SelectedItem is StickResponseCurve rc) s.RightStickCurve = rc;
+        s.Save();
+    }
+
+    private void OnStickSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.LeftStickDeadzone = LeftDzSlider.Value;
+        s.LeftStickAntiDeadzone = LeftAntiDzSlider.Value;
+        s.RightStickDeadzone = RightDzSlider.Value;
+        s.RightStickAntiDeadzone = RightAntiDzSlider.Value;
+        UpdateStickLabels();
+        s.Save();
+    }
+
+    private void UpdateStickLabels()
+    {
+        if (LeftDzVal == null || RightAntiDzVal == null) return;
+        LeftDzVal.Text = $"{(int)Math.Round(LeftDzSlider.Value * 100)}%";
+        LeftAntiDzVal.Text = $"{(int)Math.Round(LeftAntiDzSlider.Value * 100)}%";
+        RightDzVal.Text = $"{(int)Math.Round(RightDzSlider.Value * 100)}%";
+        RightAntiDzVal.Text = $"{(int)Math.Round(RightAntiDzSlider.Value * 100)}%";
+    }
+
+    private void OnTouchpadSettingChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.TouchpadMouseEnabled = TouchpadEnabledCheck.IsChecked == true;
+        s.TapToClick = TapToClickCheck.IsChecked == true;
+        s.TapAndDrag = TapAndDragCheck.IsChecked == true;
+        s.TwoFingerRightClick = TwoFingerRightClickCheck.IsChecked == true;
+        s.TwoFingerScroll = TwoFingerScrollCheck.IsChecked == true;
+        s.NaturalScroll = NaturalScrollCheck.IsChecked == true;
+        s.RightZonePhysicalClick = RightZoneClickCheck.IsChecked == true;
+        s.SuppressTouchpadInGames = SuppressInGamesCheck.IsChecked == true;
+        s.EnableToggleChord = ToggleChordCheck.IsChecked == true;
+        s.Save();
+        QuickTouchpadCheck.IsChecked = s.TouchpadMouseEnabled;
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnTouchpadSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.CursorSensitivity = CursorSensSlider.Value;
+        s.ScrollSensitivity = ScrollSensSlider.Value;
+        CursorSensVal.Text = $"{s.CursorSensitivity:0.00}x";
+        ScrollSensVal.Text = $"{s.ScrollSensitivity:0.00}x";
+        s.Save();
+    }
+
+    private void OnGyroSettingChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.GyroMouseEnabled = GyroEnabledCheck.IsChecked == true;
+        if (GyroActivationCombo.SelectedItem is GyroActivationMode gm) s.GyroActivation = gm;
+        s.Save();
+        QuickGyroCheck.IsChecked = s.GyroMouseEnabled;
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnGyroSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.GyroSensitivityX = GyroSensXSlider.Value;
+        s.GyroSensitivityY = GyroSensYSlider.Value;
+        s.GyroSmoothing = GyroSmoothSlider.Value;
+        s.GyroDeadzone = GyroDzSlider.Value;
+        UpdateGyroLabels();
+        s.Save();
+    }
+
+    private void UpdateGyroLabels()
+    {
+        if (GyroSensXVal == null || GyroDzVal == null) return;
+        GyroSensXVal.Text = $"{GyroSensXSlider.Value:0.0}x";
+        GyroSensYVal.Text = $"{GyroSensYSlider.Value:0.0}x";
+        GyroSmoothVal.Text = $"{(int)Math.Round(GyroSmoothSlider.Value * 100)}%";
+        GyroDzVal.Text = $"{(int)Math.Round(GyroDzSlider.Value)}";
+    }
+
+    private void OnPowerSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loading || IdleOffVal == null) return;
+        int mins = (int)Math.Round(IdleOffSlider.Value);
+        _bridge.Settings.IdleAutoOffMinutes = mins;
+        IdleOffVal.Text = mins == 0 ? "Off" : $"{mins} min";
+        _bridge.Settings.Save();
+    }
+
+    private void OnShortcutSettingChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.EnablePowerOffChord = PowerOffChordCheck.IsChecked == true;
+        s.SyncWindowsMicMute = SyncMicCheck.IsChecked == true;
+        if (MicLedStyleCombo.SelectedItem is MicMuteLedStyle st) s.MicMuteLedStyle = st;
+        s.EnableMediaShortcuts = MediaShortcutsCheck.IsChecked == true;
+        s.Save();
+        QuickMicSyncCheck.IsChecked = s.SyncWindowsMicMute;
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnMultiPadSettingChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        if (MultiPadPolicyCombo.SelectedItem is MultiPadAudioPolicy pol)
+            _bridge.Settings.MultiPadAudioPolicy = pol;
+        _bridge.Settings.Save();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnMultiPadSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loading || MaxPadsVal == null) return;
+        int max = (int)Math.Round(MaxPadsSlider.Value);
+        _bridge.Settings.MaxControllers = max;
+        MaxPadsVal.Text = max.ToString();
+        _bridge.Settings.Save();
+    }
+
+    private void OnProfileToggleChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        _bridge.Settings.EnableAutoProfiles = AutoProfilesCheck.IsChecked == true;
+        _bridge.Settings.Save();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnAddProfileClick(object sender, RoutedEventArgs e)
+    {
+        string proc = NewProfileProcBox.Text.Trim();
+        string name = string.IsNullOrWhiteSpace(NewProfileNameBox.Text) ? proc : NewProfileNameBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(proc)) return;
+
+        var s = _bridge.Settings;
+        s.Profiles.Add(new AppProfile
+        {
+            Name = name,
+            ProcessName = proc,
+            Enabled = true,
+            TouchpadMouseEnabled = s.TouchpadMouseEnabled,
+            GyroMouseEnabled = s.GyroMouseEnabled,
+            LightbarMode = s.LightbarMode,
+            LightbarR = s.LightbarR,
+            LightbarG = s.LightbarG,
+            LightbarB = s.LightbarB,
+            YieldToGameLightbar = s.YieldToGameLightbar,
+            LeftTriggerPreset = s.LeftTriggerPreset,
+            RightTriggerPreset = s.RightTriggerPreset,
+            YieldToGameTriggers = s.YieldToGameTriggers
+        });
+        s.Save();
+        RebuildProfileList();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnSystemSettingChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.EnableAudioHaptics = AudioHapticsCheck.IsChecked == true;
+        s.EnableRumbleSynth = RumbleSynthCheck.IsChecked == true;
+        s.EnableHidHide = HidHideCheck.IsChecked == true;
+        s.Realtime1000Hz = RealtimeHzCheck.IsChecked == true;
+        s.LowBatteryAlert = LowBatteryAlertCheck.IsChecked == true;
+        s.StartMinimizedToTray = StartMinCheck.IsChecked == true;
+        s.Save();
+        QuickAudioHapticsCheck.IsChecked = s.EnableAudioHaptics;
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnAutoStartChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        bool enabled = sender == QuickAutoStartCheck
+            ? QuickAutoStartCheck.IsChecked == true
+            : AutoStartCheck.IsChecked == true;
+        StartupRegistry.SetEnabled(enabled);
+        _bridge.Settings.AutoStartWithWindows = enabled;
+        _bridge.Settings.Save();
+        _loading = true;
+        QuickAutoStartCheck.IsChecked = enabled;
+        AutoStartCheck.IsChecked = enabled;
+        _loading = false;
+    }
+
+    private void OnPowerOffPadClick(object sender, RoutedEventArgs e) => _bridge.PowerOffSlot();
+    private void OnPowerOffAllClick(object sender, RoutedEventArgs e) => _bridge.PowerOffAll();
+    private void OnRecheckDriversClick(object sender, RoutedEventArgs e) => RefreshDriverHealth();
+    private void OnHideToTrayClick(object sender, RoutedEventArgs e) => Hide();
+
+    private void OnRunDriverSetupClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string baseDir = AppContext.BaseDirectory;
+            string[] candidates =
+            [
+                System.IO.Path.Combine(baseDir, "setup-drivers.ps1"),
+                System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, "..", "..", "setup-drivers.ps1")),
+                System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, "..", "..", "..", "..", "..", "setup-drivers.ps1"))
+            ];
+            string? script = candidates.FirstOrDefault(File.Exists);
+            if (script == null)
+            {
+                System.Windows.MessageBox.Show(
+                    "Could not locate setup-drivers.ps1 next to NovaSense.exe or in the project root.",
+                    "NovaSense Driver Setup", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoExit -ExecutionPolicy Bypass -File \"{script}\"",
+                UseShellExecute = true,
+                Verb = "runas"
+            });
+        }
+        catch (Exception ex)
+        {
+            NovaLog.Warn($"Driver setup launch cancelled or failed: {ex.Message}");
+        }
+    }
+
+    private void OnOpenLogsClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(NovaLog.DefaultLogDirectory);
+            Process.Start(new ProcessStartInfo("explorer.exe", NovaLog.DefaultLogDirectory) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private void OnQuitClick(object sender, RoutedEventArgs e)
+    {
+        if (EventWaitHandle.TryOpenExisting(@"Local\NovaSense_QuitEvent", out var ev))
+            ev.Set();
+    }
+
+    private void AppendLogLine(LogEntry entry)
+    {
+        _logBuilder.AppendLine(entry.ToString());
+        if (_logBuilder.Length > 24000)
+            _logBuilder.Remove(0, _logBuilder.Length - 20000);
+        LogTextBox.Text = _logBuilder.ToString();
+        LogTextBox.ScrollToEnd();
+    }
+}

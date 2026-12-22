@@ -1,0 +1,123 @@
+using System.Windows;
+using NovaSense.App.Tray;
+using NovaSense.Core.Bridge;
+using NovaSense.Core.Config;
+using NovaSense.Core.Logging;
+
+namespace NovaSense.App;
+
+public partial class App : System.Windows.Application
+{
+    private const string MutexName = @"Local\NovaSense_SingleInstance";
+    private const string QuitEventName = @"Local\NovaSense_QuitEvent";
+    private const string ShowEventName = @"Local\NovaSense_ShowEvent";
+
+    private Mutex? _mutex;
+    private EventWaitHandle? _quitEvent;
+    private EventWaitHandle? _showEvent;
+    private NovaBridgeController? _bridge;
+    private TrayController? _tray;
+    private MainWindow? _window;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        NovaLog.Initialize();
+
+        if (e.Args.Any(a => string.Equals(a, "--quit", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (EventWaitHandle.TryOpenExisting(QuitEventName, out var existingQuit))
+                existingQuit.Set();
+            Shutdown(0);
+            return;
+        }
+
+        _mutex = new Mutex(true, MutexName, out bool isFirst);
+        if (!isFirst)
+        {
+            if (EventWaitHandle.TryOpenExisting(ShowEventName, out var existingShow))
+                existingShow.Set();
+            Shutdown(0);
+            return;
+        }
+
+        _quitEvent = new EventWaitHandle(false, EventResetMode.ManualReset, QuitEventName);
+        _ = Task.Run(() =>
+        {
+            _quitEvent.WaitOne();
+            Dispatcher.BeginInvoke(ShutdownGracefully);
+        });
+
+        _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                while (_showEvent.WaitOne())
+                {
+                    Dispatcher.BeginInvoke(ShowMainWindow);
+                }
+            }
+            catch (ObjectDisposedException) { }
+        });
+
+        var settings = NovaSettings.Load();
+        _bridge = new NovaBridgeController(settings);
+        _tray = new TrayController(_bridge);
+        _window = new MainWindow(_bridge);
+
+        _tray.OpenRequested += () => Dispatcher.BeginInvoke(ShowMainWindow);
+        _tray.QuitRequested += () => Dispatcher.BeginInvoke(ShutdownGracefully);
+        _tray.SettingsUpdatedFromTray += () => Dispatcher.BeginInvoke(() => _window?.SyncFromSettings());
+
+        _bridge.StatusChanged += snap => Dispatcher.BeginInvoke(() =>
+        {
+            _tray?.Update(snap);
+            _window?.ApplyStatus(snap);
+        });
+        _bridge.LowBatteryAlert += pct => Dispatcher.BeginInvoke(() =>
+        {
+            _tray?.ShowBalloon("DualSense Battery Low", $"Controller battery is at {pct}%. Plug in a USB-C cable soon.", System.Windows.Forms.ToolTipIcon.Warning);
+        });
+        _bridge.TouchpadMouseToggled += enabled => Dispatcher.BeginInvoke(() =>
+        {
+            _window?.SyncFromSettings();
+            _tray?.ShowBalloon("Touchpad Mouse", enabled ? "Laptop trackpad mode enabled (Mute + Touchpad to toggle)." : "Laptop trackpad mode disabled.", System.Windows.Forms.ToolTipIcon.Info);
+        });
+        _bridge.NotificationRequested += msg => Dispatcher.BeginInvoke(() =>
+        {
+            _tray?.ShowBalloon("NovaSense", msg, System.Windows.Forms.ToolTipIcon.Info);
+        });
+
+        _bridge.Start();
+
+        bool minimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase))
+                         || settings.StartMinimizedToTray;
+        if (!minimized)
+            ShowMainWindow();
+    }
+
+    private void ShowMainWindow()
+    {
+        if (_window == null)
+            return;
+        _window.Show();
+        if (_window.WindowState == WindowState.Minimized)
+            _window.WindowState = WindowState.Normal;
+        _window.Activate();
+    }
+
+    private void ShutdownGracefully()
+    {
+        NovaLog.Info("NovaSense shutting down cleanly.");
+        _window?.AllowClose();
+        _window?.Close();
+        _bridge?.Dispose();
+        _tray?.Dispose();
+        _showEvent?.Dispose();
+        _quitEvent?.Dispose();
+        _mutex?.ReleaseMutex();
+        _mutex?.Dispose();
+        Shutdown(0);
+    }
+}

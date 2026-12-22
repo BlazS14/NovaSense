@@ -1,0 +1,224 @@
+using NovaSense.Core.Audio;
+using NovaSense.Core.Config;
+using NovaSense.Core.Features;
+using NovaSense.Core.Protocol;
+using Xunit;
+
+namespace NovaSense.Tests;
+
+public sealed class ProtocolTests
+{
+    [Fact]
+    public void Descriptors_HaveExactHardwareByteLengths()
+    {
+        var dev = DualSenseDescriptors.BuildDeviceDescriptor(DualSenseDescriptors.PidDualSense);
+        Assert.Equal(18, dev.Length);
+        Assert.Equal(0x054C, BitConverter.ToUInt16(dev, 8));
+        Assert.Equal(0x0CE6, BitConverter.ToUInt16(dev, 10));
+
+        var cfg = DualSenseDescriptors.BuildConfigDescriptor(DualSenseDescriptors.PidDualSense, false);
+        Assert.Equal(227, cfg.Length);
+        Assert.Equal(227, BitConverter.ToUInt16(cfg, 2)); // wTotalLength matches 227
+
+        var repDs5 = DualSenseDescriptors.GetHidReportDescriptor(DualSenseDescriptors.PidDualSense);
+        Assert.Equal(289, repDs5.Length);
+
+        var repEdge = DualSenseDescriptors.GetHidReportDescriptor(DualSenseDescriptors.PidDualSenseEdge);
+        Assert.Equal(437, repEdge.Length);
+
+        var cfgEdge = DualSenseDescriptors.BuildConfigDescriptor(DualSenseDescriptors.PidDualSenseEdge, true);
+        Assert.Equal(437, BitConverter.ToUInt16(cfgEdge, 210));
+        Assert.Equal(0x04, cfgEdge[219]); // 1000 Hz HS bInterval
+    }
+
+    [Fact]
+    public void Crc32DualSense_WritesValidOutputChecksum()
+    {
+        var pkt = new byte[78];
+        pkt[0] = 0x31;
+        pkt[1] = 0x02;
+        pkt[2] = 0x10;
+        Crc32DualSense.WriteOutputCrc(pkt);
+
+        uint expected = Crc32DualSense.Compute(Crc32DualSense.OutputSeed, pkt.AsSpan(0, 74));
+        uint actual = BitConverter.ToUInt32(pkt, 74);
+        Assert.Equal(expected, actual);
+        Assert.NotEqual(0u, actual);
+    }
+
+    [Fact]
+    public void InputState_ParsesBatteryChargingAndTouchpadCoordinates()
+    {
+        var bt = new byte[78];
+        bt[0] = 0x31;
+        int p = 2;
+
+        // Touch0 active, id=7, x=1500 (0x5DC), y=620 (0x26C)
+        bt[p + 32] = 0x07;
+        bt[p + 33] = 0xDC;
+        bt[p + 34] = (byte)((0x05) | ((0x26C & 0x0F) << 4));
+        bt[p + 35] = (byte)(0x26C >> 4);
+
+        // Touch1 inactive
+        bt[p + 36] = 0x80;
+
+        // Battery raw level 6, charging bit set (0x10) -> 65% charging
+        bt[p + 52] = 0x16;
+        // Headphones jack plugged
+        bt[p + 53] = 0x01;
+        // Touchpad + Mute pressed
+        bt[p + 9] = 0x06;
+
+        Assert.True(DualSenseInputState.TryParse(bt, out var st));
+        Assert.True(st.Touch0.Active);
+        Assert.Equal(7, st.Touch0.Id);
+        Assert.Equal(1500, st.Touch0.X);
+        Assert.Equal(620, st.Touch0.Y);
+        Assert.False(st.Touch1.Active);
+        Assert.Equal(65, st.BatteryPercent);
+        Assert.True(st.IsCharging);
+        Assert.True(st.HeadphonesPlugged);
+        Assert.True(st.TouchpadButton);
+        Assert.True(st.MuteButton);
+    }
+
+    [Fact]
+    public void TranslateBtToUsb01_MasksTouchpadWhenRequested()
+    {
+        var bt = new byte[78];
+        bt[0] = 0x31;
+        bt[2 + 9] = 0x03; // PS + Touchpad button
+        bt[2 + 32] = 0x05; // Touch0 active
+        bt[2 + 33] = 100;
+
+        var usb = new byte[64];
+        int len = DualSenseInputState.TranslateBtToUsb01(bt, usb, maskTouchpad: true);
+        Assert.Equal(64, len);
+        Assert.Equal(0x01, usb[0]);
+        Assert.Equal(0x01, usb[10]); // PS preserved, Touchpad cleared
+        Assert.Equal(0x80, usb[33]); // Touch0 marked inactive
+        Assert.Equal(0x80, usb[37]); // Touch1 marked inactive
+    }
+
+    [Fact]
+    public void Bt31Packet_ClearsRumbleFlagsWhileHapticsStream()
+    {
+        var usb47 = new byte[47];
+        usb47[0] = 0x0F; // vibration + triggers
+        usb47[2] = 200;  // light motor
+        usb47[3] = 250;  // heavy motor
+        usb47[38] = 0x04; // rumble v2
+
+        byte seq = 3;
+        var pkt = DualSenseBtPackets.BuildBt31StateReport(
+            usb47, ref seq, hapticsStreaming: true, speakerActive: true, headphonesPlugged: false,
+            lightR: 10, lightG: 20, lightB: 30, playerLedMask: 0x07, applyCustomLights: true);
+
+        Assert.Equal(78, pkt.Length);
+        Assert.Equal(0x31, pkt[0]);
+        Assert.Equal((byte)(3 << 4), pkt[1]);
+        Assert.Equal(0x10, pkt[2]);
+        Assert.Equal(0x00, pkt[3] & 0x03);
+        Assert.Equal(0x00, pkt[3 + 38] & 0x04);
+        Assert.Equal(0, pkt[3 + 2]);
+        Assert.Equal(0, pkt[3 + 3]);
+        Assert.Equal(0x14, pkt[3 + 1] & 0x1C); // 0x04 RGB + 0x10 Player LEDs set, 0x08 reset cleared
+        Assert.Equal(0x00, pkt[3 + 42]);       // LED brightness high
+        Assert.Equal(0x07, pkt[3 + 43]);       // Player LEDs
+        Assert.Equal(10, pkt[3 + 44]);         // R
+        Assert.Equal(20, pkt[3 + 45]);         // G
+        Assert.Equal(30, pkt[3 + 46]);         // B
+        Assert.Equal(Crc32DualSense.Compute(Crc32DualSense.OutputSeed, pkt.AsSpan(0, 74)), BitConverter.ToUInt32(pkt, 74));
+
+        byte unlockSeq = 5;
+        var unlock = DualSenseBtPackets.BuildBt32LightbarUnlockReport(ref unlockSeq, 10, 20, 30, 0x07);
+        Assert.Equal(142, unlock.Length);
+        Assert.Equal(0x32, unlock[0]);
+        Assert.Equal((byte)(5 << 4), unlock[1]);
+        Assert.Equal(0x90, unlock[2]);
+        Assert.Equal(0x3F, unlock[3]);
+        Assert.Equal(0x14, unlock[5]);
+        Assert.Equal(0x02, unlock[42]);
+        Assert.Equal(0x02, unlock[45]);
+        Assert.Equal(0x07, unlock[47]);
+        Assert.Equal(10, unlock[48]);
+        Assert.Equal(20, unlock[49]);
+        Assert.Equal(30, unlock[50]);
+        Assert.Equal(Crc32DualSense.Compute(Crc32DualSense.OutputSeed, unlock.AsSpan(0, 138)), BitConverter.ToUInt32(unlock, 138));
+    }
+
+    [Fact]
+    public void Bt39AndAudioPipeline_ProducesValid547BytePacket()
+    {
+        var pipeline = new HapticsAudioPipeline();
+        // Push 1200 frames of 4ch 48 kHz sine tone
+        var pcm = new byte[1200 * 8];
+        for (int i = 0; i < 1200; i++)
+        {
+            short spk = (short)(Math.Sin(i * 0.1) * 12000);
+            short hap = (short)(Math.Sin(i * 0.05) * 20000);
+            BitConverter.TryWriteBytes(pcm.AsSpan(i * 8 + 0, 2), spk);
+            BitConverter.TryWriteBytes(pcm.AsSpan(i * 8 + 2, 2), spk);
+            BitConverter.TryWriteBytes(pcm.AsSpan(i * 8 + 4, 2), hap);
+            BitConverter.TryWriteBytes(pcm.AsSpan(i * 8 + 6, 2), hap);
+        }
+        pipeline.PushInterleaved4ChPcm(pcm);
+
+        var hap128 = new sbyte[128];
+        var opus1 = new byte[200];
+        var opus2 = new byte[200];
+        bool ok = pipeline.TryDequeueTwoBlockPacket(false, hap128, opus1, opus2, out bool hasSpeaker);
+
+        Assert.True(ok);
+        Assert.True(hasSpeaker);
+        Assert.Contains(hap128, v => v != 0);
+
+        byte seq = 1;
+        byte blk = 0;
+        var pkt = DualSenseBtPackets.BuildBt39AudioReport(ref seq, ref blk, hap128, opus1, opus2, hasSpeaker, false);
+        Assert.Equal(547, pkt.Length);
+        Assert.Equal(0x39, pkt[0]);
+        Assert.Equal(0xFE, pkt[4]);
+        Assert.Equal(0xD2, pkt[10]);
+        Assert.Equal(0x40, pkt[11]);
+        Assert.Equal(0xD3, pkt[140]);
+        Assert.Equal(200, pkt[141]);
+        Assert.Equal(Crc32DualSense.Compute(Crc32DualSense.OutputSeed, pkt.AsSpan(0, 543)), BitConverter.ToUInt32(pkt, 543));
+    }
+
+    [Fact]
+    public void LightbarEngine_BatteryBarAndYieldToGame()
+    {
+        var lb = new LightbarEngine();
+        var s = new NovaSettings
+        {
+            LightbarMode = LightbarMode.BatteryGradient,
+            PlayerLedMode = PlayerLedMode.BatteryBar,
+            YieldToGameLightbar = true,
+            LightbarBrightness = 100
+        };
+
+        Assert.Equal(0x04, LightbarEngine.ComputePlayerLeds(PlayerLedMode.BatteryBar, 15));
+        Assert.Equal(0x0A, LightbarEngine.ComputePlayerLeds(PlayerLedMode.BatteryBar, 35));
+        Assert.Equal(0x0E, LightbarEngine.ComputePlayerLeds(PlayerLedMode.BatteryBar, 55));
+        Assert.Equal(0x1B, LightbarEngine.ComputePlayerLeds(PlayerLedMode.BatteryBar, 65));
+        Assert.Equal(0x1F, LightbarEngine.ComputePlayerLeds(PlayerLedMode.BatteryBar, 95));
+
+        var low = lb.Compute(s, 10, false, 0.25);
+        Assert.True(low.R > low.G); // Red when low
+
+        var game = new byte[47];
+        game[1] = 0x14;
+        game[43] = 0x0A;
+        game[44] = 255;
+        game[45] = 0;
+        game[46] = 200;
+        lb.ObserveGameOutputReport(game);
+
+        var yielded = lb.Compute(s, 10, false, 0.5);
+        Assert.False(yielded.OverrideGame);
+        Assert.Equal((byte)255, yielded.R);
+        Assert.Equal((byte)200, yielded.B);
+        Assert.Equal((byte)0x0A, yielded.PlayerLedMask);
+    }
+}

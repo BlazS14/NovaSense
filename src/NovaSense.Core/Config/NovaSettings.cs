@@ -1,0 +1,261 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace NovaSense.Core.Config;
+
+public enum LightbarMode
+{
+    Solid,
+    BatteryGradient,
+    Breathing,
+    Rainbow,
+    AudioReactive,
+    PlayerSlotColor,
+    Off
+}
+
+public enum PlayerLedMode
+{
+    BatteryBar,
+    AutoPlayerSlot,
+    Player1,
+    Player2,
+    Player3,
+    Player4,
+    All5,
+    Off
+}
+
+public enum TriggerEffectPreset
+{
+    Off,
+    HairTrigger,
+    Rigid,
+    Weapon,
+    MachineGun,
+    Bow,
+    Vibration
+}
+
+public enum StickResponseCurve
+{
+    Linear,
+    Precision,
+    Dynamic
+}
+
+public enum GyroActivationMode
+{
+    HoldL2,
+    TouchTouchpad,
+    HoldMute,
+    AlwaysOn
+}
+
+public enum MicMuteLedStyle
+{
+    SolidWhenMuted,
+    PulseWhenMuted,
+    Off
+}
+
+public enum MultiPadAudioPolicy
+{
+    AutoSmartBandwidth,
+    FullHdAllPads,
+    HdFirstTwoClassicRest,
+    ClassicRumbleOnly
+}
+
+public sealed class AppProfile
+{
+    public string Name { get; set; } = "New Profile";
+    public string ProcessName { get; set; } = ""; // e.g. "chrome" or "chrome.exe"
+    public bool Enabled { get; set; } = true;
+    public bool? TouchpadMouseEnabled { get; set; }
+    public bool? GyroMouseEnabled { get; set; }
+    public LightbarMode? LightbarMode { get; set; }
+    public byte? LightbarR { get; set; }
+    public byte? LightbarG { get; set; }
+    public byte? LightbarB { get; set; }
+    public bool? YieldToGameLightbar { get; set; }
+    public TriggerEffectPreset? LeftTriggerPreset { get; set; }
+    public TriggerEffectPreset? RightTriggerPreset { get; set; }
+    public bool? YieldToGameTriggers { get; set; }
+
+    public string NormalizedProcessName =>
+        Path.GetFileNameWithoutExtension(ProcessName.Trim()).ToLowerInvariant();
+}
+
+public sealed class NovaSettings
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    // Bridge, Multi-Controller & Polling
+    public int TcpPort { get; set; } = 3241;
+    public int MaxControllers { get; set; } = 5;
+    public MultiPadAudioPolicy MultiPadAudioPolicy { get; set; } = MultiPadAudioPolicy.AutoSmartBandwidth;
+    public bool Realtime1000Hz { get; set; } = false;
+    public bool EnableHidHide { get; set; } = true;
+    public bool EnableAudioHaptics { get; set; } = true;
+    public bool EnableRumbleSynth { get; set; } = true;
+    public bool LowBatteryAlert { get; set; } = true;
+    public int LowBatteryThresholdPercent { get; set; } = 20;
+    public bool AutoStartWithWindows { get; set; } = false;
+    public bool StartMinimizedToTray { get; set; } = false;
+
+    // Lightbar Studio
+    public LightbarMode LightbarMode { get; set; } = LightbarMode.BatteryGradient;
+    public byte LightbarR { get; set; } = 0;
+    public byte LightbarG { get; set; } = 128;
+    public byte LightbarB { get; set; } = 255;
+    public int LightbarBrightness { get; set; } = 85; // 0..100
+    public double BreathingSpeedHz { get; set; } = 0.65; // 0.2..2.0
+    public double RainbowSpeedHz { get; set; } = 0.18; // 0.05..1.0
+    public PlayerLedMode PlayerLedMode { get; set; } = PlayerLedMode.BatteryBar;
+    public bool YieldToGameLightbar { get; set; } = true;
+
+    // Adaptive Trigger Studio
+    public bool YieldToGameTriggers { get; set; } = true;
+    public bool LinkTriggers { get; set; } = true;
+    public TriggerEffectPreset LeftTriggerPreset { get; set; } = TriggerEffectPreset.Off;
+    public TriggerEffectPreset RightTriggerPreset { get; set; } = TriggerEffectPreset.Off;
+    public int LeftTriggerStart { get; set; } = 2;    // 0..8
+    public int LeftTriggerStrength { get; set; } = 6; // 1..8
+    public int RightTriggerStart { get; set; } = 2;   // 0..8
+    public int RightTriggerStrength { get; set; } = 6;// 1..8
+    public int TriggerVibrationHz { get; set; } = 28; // 5..60
+
+    // Stick Calibration & Shaping
+    public double LeftStickDeadzone { get; set; } = 0.0;      // 0..0.35
+    public double RightStickDeadzone { get; set; } = 0.0;     // 0..0.35
+    public double LeftStickAntiDeadzone { get; set; } = 0.0;  // 0..0.25
+    public double RightStickAntiDeadzone { get; set; } = 0.0; // 0..0.25
+    public StickResponseCurve LeftStickCurve { get; set; } = StickResponseCurve.Linear;
+    public StickResponseCurve RightStickCurve { get; set; } = StickResponseCurve.Linear;
+
+    // Laptop Touchpad-to-Mouse
+    public bool TouchpadMouseEnabled { get; set; } = false;
+    public bool SuppressTouchpadInGames { get; set; } = true;
+    public bool TapToClick { get; set; } = true;
+    public bool TapAndDrag { get; set; } = true;
+    public bool TwoFingerRightClick { get; set; } = true;
+    public bool TwoFingerScroll { get; set; } = true;
+    public bool NaturalScroll { get; set; } = true;
+    public bool RightZonePhysicalClick { get; set; } = true;
+    public bool EnableToggleChord { get; set; } = true; // Mute + Touchpad Click
+    public double CursorSensitivity { get; set; } = 1.35; // 0.2..4.0
+    public double ScrollSensitivity { get; set; } = 0.55; // 0.1..2.5
+
+    // Gyro-to-Mouse Aiming
+    public bool GyroMouseEnabled { get; set; } = false;
+    public GyroActivationMode GyroActivation { get; set; } = GyroActivationMode.HoldL2;
+    public double GyroSensitivityX { get; set; } = 1.4; // 0.2..5.0
+    public double GyroSensitivityY { get; set; } = 1.1; // 0.2..5.0
+    public double GyroDeadzone { get; set; } = 12.0;    // raw IMU units
+    public double GyroSmoothing { get; set; } = 0.35;   // 0..0.85
+
+    // Shortcuts, Power & Windows Mic Sync
+    public int IdleAutoOffMinutes { get; set; } = 15; // 0 = Disabled, 5..60
+    public bool EnablePowerOffChord { get; set; } = true; // Hold PS + Options 1.5s
+    public bool EnableMediaShortcuts { get; set; } = true; // PS + D-Pad / Cross / Create
+    public bool SyncWindowsMicMute { get; set; } = true;
+    public MicMuteLedStyle MicMuteLedStyle { get; set; } = MicMuteLedStyle.SolidWhenMuted;
+
+    // Per-App Auto-Profiles
+    public bool EnableAutoProfiles { get; set; } = true;
+    public List<AppProfile> Profiles { get; set; } =
+    [
+        new AppProfile
+        {
+            Name = "Web Browsers (Trackpad ON)",
+            ProcessName = "chrome",
+            Enabled = false,
+            TouchpadMouseEnabled = true,
+            LightbarMode = LightbarMode.Solid,
+            LightbarR = 0,
+            LightbarG = 185,
+            LightbarB = 255
+        }
+    ];
+
+    public static string SettingsDirectory =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NovaSense");
+
+    public static string SettingsFilePath => Path.Combine(SettingsDirectory, "settings.json");
+
+    public static NovaSettings Load(string? path = null)
+    {
+        path ??= SettingsFilePath;
+        try
+        {
+            if (File.Exists(path))
+            {
+                var json = File.ReadAllText(path);
+                var loaded = JsonSerializer.Deserialize<NovaSettings>(json, JsonOptions);
+                if (loaded != null)
+                {
+                    loaded.Profiles ??= [];
+                    loaded.Clamp();
+                    return loaded;
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to defaults on corrupt settings file.
+        }
+        return new NovaSettings();
+    }
+
+    public void Save(string? path = null)
+    {
+        path ??= SettingsFilePath;
+        Clamp();
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+        var json = JsonSerializer.Serialize(this, JsonOptions);
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, json);
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    public void Clamp()
+    {
+        TcpPort = Math.Clamp(TcpPort, 1024, 65000);
+        MaxControllers = Math.Clamp(MaxControllers, 1, 5);
+        LightbarBrightness = Math.Clamp(LightbarBrightness, 0, 100);
+        BreathingSpeedHz = Math.Clamp(BreathingSpeedHz, 0.2, 2.0);
+        RainbowSpeedHz = Math.Clamp(RainbowSpeedHz, 0.05, 1.0);
+        LowBatteryThresholdPercent = Math.Clamp(LowBatteryThresholdPercent, 5, 50);
+        LeftTriggerStart = Math.Clamp(LeftTriggerStart, 0, 8);
+        LeftTriggerStrength = Math.Clamp(LeftTriggerStrength, 1, 8);
+        RightTriggerStart = Math.Clamp(RightTriggerStart, 0, 8);
+        RightTriggerStrength = Math.Clamp(RightTriggerStrength, 1, 8);
+        TriggerVibrationHz = Math.Clamp(TriggerVibrationHz, 5, 60);
+        LeftStickDeadzone = Math.Clamp(LeftStickDeadzone, 0.0, 0.35);
+        RightStickDeadzone = Math.Clamp(RightStickDeadzone, 0.0, 0.35);
+        LeftStickAntiDeadzone = Math.Clamp(LeftStickAntiDeadzone, 0.0, 0.25);
+        RightStickAntiDeadzone = Math.Clamp(RightStickAntiDeadzone, 0.0, 0.25);
+        CursorSensitivity = Math.Clamp(CursorSensitivity, 0.2, 4.0);
+        ScrollSensitivity = Math.Clamp(ScrollSensitivity, 0.1, 2.5);
+        GyroSensitivityX = Math.Clamp(GyroSensitivityX, 0.2, 5.0);
+        GyroSensitivityY = Math.Clamp(GyroSensitivityY, 0.2, 5.0);
+        GyroDeadzone = Math.Clamp(GyroDeadzone, 0.0, 80.0);
+        GyroSmoothing = Math.Clamp(GyroSmoothing, 0.0, 0.85);
+        IdleAutoOffMinutes = Math.Clamp(IdleAutoOffMinutes, 0, 120);
+        Profiles ??= [];
+    }
+
+    public NovaSettings Clone()
+    {
+        var json = JsonSerializer.Serialize(this, JsonOptions);
+        return JsonSerializer.Deserialize<NovaSettings>(json, JsonOptions) ?? new NovaSettings();
+    }
+}

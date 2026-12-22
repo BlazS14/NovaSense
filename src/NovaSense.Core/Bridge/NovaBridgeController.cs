@@ -1,0 +1,825 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using NovaSense.Core.Audio;
+using NovaSense.Core.Bluetooth;
+using NovaSense.Core.Config;
+using NovaSense.Core.Features;
+using NovaSense.Core.Hiding;
+using NovaSense.Core.Logging;
+using NovaSense.Core.Native;
+using NovaSense.Core.Protocol;
+using NovaSense.Core.UsbIp;
+
+namespace NovaSense.Core.Bridge;
+
+public sealed record ControllerSlotSnapshot
+{
+    public int SlotIndex { get; init; }
+    public bool IsConnected { get; init; }
+    public bool IsUsbAttached { get; init; }
+    public int UsbPort { get; init; }
+    public string ControllerName { get; init; } = "Disconnected";
+    public string MacAddress { get; init; } = "";
+    public int BatteryPercent { get; init; }
+    public bool IsCharging { get; init; }
+    public bool IsFull { get; init; }
+    public string EstimatedTimeRemaining { get; init; } = "";
+    public bool HeadphonesPlugged { get; init; }
+    public int PollingRateHz { get; init; }
+    public bool IsHapticsStreaming { get; init; }
+    public bool IsSpeakerStreaming { get; init; }
+    public bool UsingCompact33Mode { get; init; }
+    public bool IsMicMuted { get; init; }
+    public int IdleSeconds { get; init; }
+    public byte ActiveLightR { get; init; }
+    public byte ActiveLightG { get; init; }
+    public byte ActiveLightB { get; init; }
+    public float HapticsPeakLeft { get; init; }
+    public float HapticsPeakRight { get; init; }
+    public float SpeakerPeakLeft { get; init; }
+    public float SpeakerPeakRight { get; init; }
+    public DualSenseInputState? LiveInput { get; init; }
+}
+
+public sealed record BridgeStatusSnapshot
+{
+    // Primary / Selected controller convenience properties
+    public bool IsConnected { get; init; }
+    public bool IsUsbAttached { get; init; }
+    public int UsbPort { get; init; }
+    public string ControllerName { get; init; } = "Disconnected";
+    public string MacAddress { get; init; } = "";
+    public int BatteryPercent { get; init; }
+    public bool IsCharging { get; init; }
+    public bool IsFull { get; init; }
+    public string EstimatedTimeRemaining { get; init; } = "";
+    public bool HeadphonesPlugged { get; init; }
+    public int PollingRateHz { get; init; }
+    public bool IsHapticsStreaming { get; init; }
+    public bool IsSpeakerStreaming { get; init; }
+    public bool UsingCompact33Mode { get; init; }
+    public bool IsTouchpadMouseEnabled { get; init; }
+    public bool IsGyroMouseActive { get; init; }
+    public bool IsMicMuted { get; init; }
+    public int IdleSeconds { get; init; }
+    public string HidHideStatus { get; init; } = "Standby";
+    public byte ActiveLightR { get; init; }
+    public byte ActiveLightG { get; init; }
+    public byte ActiveLightB { get; init; }
+    public string StateLabel { get; init; } = "Searching for Bluetooth DualSense…";
+
+    // Multi-controller & diagnostics telemetry
+    public int ConnectedCount { get; init; }
+    public int SelectedSlotIndex { get; init; }
+    public int EstimatedBluetoothKbps { get; init; }
+    public string AudioBandwidthLabel { get; init; } = "Standby";
+    public string ActiveProfileName { get; init; } = "Default";
+    public string ForegroundProcessName { get; init; } = "";
+    public float HapticsPeakLeft { get; init; }
+    public float HapticsPeakRight { get; init; }
+    public float SpeakerPeakLeft { get; init; }
+    public float SpeakerPeakRight { get; init; }
+    public DualSenseInputState? LiveInput { get; init; }
+    public IReadOnlyList<ControllerSlotSnapshot> Slots { get; init; } = [];
+}
+
+/// <summary>
+/// Multi-controller orchestrator for NovaSense v2:
+/// - Automatically discovers &amp; bridges up to 5 simultaneous Bluetooth DualSense / Edge pads
+/// - Assigns independent USB/IP ports (TcpPort + slot) and unique USB serial numbers per pad
+/// - Smart Multi-Pad Bluetooth Bandwidth Manager (automatic 206-byte 0x33 compact HD haptics
+///   and staggered phase slots when 3-5 controllers run concurrently on one BT radio)
+/// - Runs Adaptive Triggers, Stick Shaping, Gyro-to-Mouse, Laptop Trackpad Mouse,
+///   Couch Media Shortcuts, Idle Auto-Sleep / Quick Power-Off, Windows Mic Mute Sync,
+///   Per-App Auto-Profiles, and Audio-Reactive Lightbar Studio.
+/// </summary>
+public sealed class NovaBridgeController : IDisposable
+{
+    public const int MaxSupportedSlots = 5;
+
+    private readonly NovaSettings _settings;
+    private readonly HidHideService _hidHide = new();
+    private readonly ProfileManager _profiles = new();
+    private readonly ConcurrentDictionary<string, ActivePadSlot> _activeByPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ActivePadSlot?[] _slots = new ActivePadSlot?[MaxSupportedSlots];
+    private readonly object _slotsLock = new();
+
+    private CancellationTokenSource? _cts;
+    private Task? _discoveryLoop;
+    private Task? _uiLoop;
+    private volatile int _selectedSlotIndex;
+
+    public NovaSettings Settings => _settings;
+    public BridgeStatusSnapshot CurrentStatus { get; private set; } = new();
+
+    public event Action<BridgeStatusSnapshot>? StatusChanged;
+    public event Action<int>? LowBatteryAlert;
+    public event Action<bool>? TouchpadMouseToggled;
+    public event Action<string>? NotificationRequested;
+
+    public NovaBridgeController(NovaSettings settings)
+    {
+        _settings = settings;
+    }
+
+    public void Start()
+    {
+        if (_discoveryLoop != null)
+            return;
+
+        Win32Hid.timeBeginPeriod(1);
+        _cts = new CancellationTokenSource();
+        _discoveryLoop = Task.Run(() => DiscoveryLoopAsync(_cts.Token), _cts.Token);
+        _uiLoop = Task.Run(() => UiBroadcastLoopAsync(_cts.Token), _cts.Token);
+        NovaLog.Info($"NovaSense v2 bridge started (up to {_settings.MaxControllers} simultaneous wireless DualSense pads).");
+    }
+
+    public void NotifySettingsChanged()
+    {
+        lock (_slotsLock)
+        {
+            foreach (var slot in _slots)
+                slot?.MarkDirty();
+        }
+    }
+
+    public void SelectSlot(int slotIndex)
+    {
+        if (slotIndex >= 0 && slotIndex < MaxSupportedSlots)
+        {
+            _selectedSlotIndex = slotIndex;
+            PublishCombinedStatus();
+        }
+    }
+
+    public void TriggerTestPulse(int? slotIndex = null)
+    {
+        var slot = GetSlotOrFirst(slotIndex ?? _selectedSlotIndex);
+        slot?.TriggerTestPulse();
+    }
+
+    public bool PowerOffSlot(int? slotIndex = null)
+    {
+        var slot = GetSlotOrFirst(slotIndex ?? _selectedSlotIndex);
+        if (slot == null)
+            return false;
+
+        return slot.RequestPowerOff("Manual power-off");
+    }
+
+    public void PowerOffAll()
+    {
+        lock (_slotsLock)
+        {
+            foreach (var s in _slots)
+                s?.RequestPowerOff("Power-off all");
+        }
+    }
+
+    private ActivePadSlot? GetSlotOrFirst(int preferred)
+    {
+        lock (_slotsLock)
+        {
+            if (preferred >= 0 && preferred < MaxSupportedSlots && _slots[preferred] != null)
+                return _slots[preferred];
+            return _slots.FirstOrDefault(s => s != null);
+        }
+    }
+
+    private int ConnectedSlotCount()
+    {
+        lock (_slotsLock)
+        {
+            int count = 0;
+            for (int i = 0; i < MaxSupportedSlots; i++)
+                if (_slots[i] != null) count++;
+            return count;
+        }
+    }
+
+    private async Task DiscoveryLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                int maxPads = Math.Clamp(_settings.MaxControllers, 1, MaxSupportedSlots);
+                if (ConnectedSlotCount() < maxPads)
+                {
+                    var candidates = Win32Hid.EnumerateDualSenseDevices()
+                        .Where(c => c.IsBluetooth)
+                        .ToList();
+
+                    foreach (var c in candidates)
+                    {
+                        if (ct.IsCancellationRequested || ConnectedSlotCount() >= maxPads)
+                            break;
+
+                        if (_activeByPath.ContainsKey(c.DevicePath))
+                            continue;
+
+                        int freeSlot = FindFreeSlot(maxPads);
+                        if (freeSlot < 0)
+                            break;
+
+                        var bt = DualSenseBtSession.TryOpen(c);
+                        if (bt == null)
+                            continue;
+
+                        var padSlot = new ActivePadSlot(this, freeSlot, bt);
+                        lock (_slotsLock)
+                        {
+                            _slots[freeSlot] = padSlot;
+                        }
+                        _activeByPath[c.DevicePath] = padSlot;
+
+                        // Auto-select first connected controller if current selection is empty
+                        if (_slots[_selectedSlotIndex] == null)
+                            _selectedSlotIndex = freeSlot;
+
+                        _ = Task.Run(() => RunPadSlotAsync(padSlot, ct), ct);
+                    }
+                }
+
+                await Task.Delay(1100, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                NovaLog.Error($"Discovery loop error: {ex.Message}");
+                await Task.Delay(1500, ct);
+            }
+        }
+    }
+
+    private int FindFreeSlot(int maxPads)
+    {
+        lock (_slotsLock)
+        {
+            for (int i = 0; i < maxPads; i++)
+                if (_slots[i] == null)
+                    return i;
+            return -1;
+        }
+    }
+
+    private async Task RunPadSlotAsync(ActivePadSlot slot, CancellationToken ct)
+    {
+        try
+        {
+            await slot.RunAsync(ct);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            NovaLog.Error($"[P{slot.SlotIndex + 1}] Session error: {ex.Message}");
+        }
+        finally
+        {
+            _activeByPath.TryRemove(slot.DevicePath, out _);
+            lock (_slotsLock)
+            {
+                if (_slots[slot.SlotIndex] == slot)
+                    _slots[slot.SlotIndex] = null;
+            }
+            slot.Dispose();
+            PublishCombinedStatus();
+        }
+    }
+
+    private async Task UiBroadcastLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                PublishCombinedStatus();
+                await Task.Delay(120, ct); // Snappy 8 Hz UI refresh for live VU & stick visualizer
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch { }
+        }
+    }
+
+    private void PublishCombinedStatus()
+    {
+        var slotSnaps = new List<ControllerSlotSnapshot>(MaxSupportedSlots);
+        ActivePadSlot? primary = null;
+        int totalKbps = 0;
+        int connectedCount = 0;
+
+        lock (_slotsLock)
+        {
+            for (int i = 0; i < MaxSupportedSlots; i++)
+            {
+                var s = _slots[i];
+                if (s != null)
+                {
+                    connectedCount++;
+                    var snap = s.CreateSnapshot();
+                    slotSnaps.Add(snap);
+                    // Estimate BT airtime: ~156 kbps HID input + 0x39 (~205 kbps) or 0x33 (~77 kbps)
+                    int padKbps = 156;
+                    if (snap.IsHapticsStreaming || snap.IsSpeakerStreaming)
+                        padKbps += snap.UsingCompact33Mode ? 77 : 205;
+                    totalKbps += padKbps;
+                }
+            }
+
+            if (_selectedSlotIndex >= 0 && _selectedSlotIndex < MaxSupportedSlots && _slots[_selectedSlotIndex] != null)
+                primary = _slots[_selectedSlotIndex];
+            else
+                primary = _slots.FirstOrDefault(s => s != null);
+        }
+
+        var primarySnap = primary?.CreateSnapshot();
+        var effectiveSettings = _profiles.ResolveEffectiveSettings(_settings, Environment.TickCount64);
+        int selectedIdx = primary?.SlotIndex ?? 0;
+
+        string bwLabel = connectedCount == 0
+            ? "Standby"
+            : totalKbps < 900
+                ? $"Optimal ({totalKbps} kbps)"
+                : totalKbps < 1550
+                    ? $"Moderate ({totalKbps} kbps)"
+                    : $"High Load ({totalKbps} kbps)";
+
+        var combined = new BridgeStatusSnapshot
+        {
+            IsConnected = primarySnap != null,
+            IsUsbAttached = primarySnap?.IsUsbAttached ?? false,
+            UsbPort = primarySnap?.UsbPort ?? 0,
+            ControllerName = primarySnap?.ControllerName ?? "Searching for DualSense…",
+            MacAddress = primarySnap?.MacAddress ?? "",
+            BatteryPercent = primarySnap?.BatteryPercent ?? 0,
+            IsCharging = primarySnap?.IsCharging ?? false,
+            IsFull = primarySnap?.IsFull ?? false,
+            EstimatedTimeRemaining = primarySnap?.EstimatedTimeRemaining ?? "",
+            HeadphonesPlugged = primarySnap?.HeadphonesPlugged ?? false,
+            PollingRateHz = primarySnap?.PollingRateHz ?? 0,
+            IsHapticsStreaming = primarySnap?.IsHapticsStreaming ?? false,
+            IsSpeakerStreaming = primarySnap?.IsSpeakerStreaming ?? false,
+            UsingCompact33Mode = primarySnap?.UsingCompact33Mode ?? false,
+            IsTouchpadMouseEnabled = effectiveSettings.TouchpadMouseEnabled,
+            IsGyroMouseActive = primary?.IsGyroActive ?? false,
+            IsMicMuted = primarySnap?.IsMicMuted ?? false,
+            IdleSeconds = primarySnap?.IdleSeconds ?? 0,
+            HidHideStatus = _hidHide.StatusText,
+            ActiveLightR = primarySnap?.ActiveLightR ?? 0,
+            ActiveLightG = primarySnap?.ActiveLightG ?? 128,
+            ActiveLightB = primarySnap?.ActiveLightB ?? 255,
+            StateLabel = primarySnap == null
+                ? "Press the PS button to connect your controller over Bluetooth."
+                : primarySnap.IsUsbAttached
+                    ? $"Player {selectedIdx + 1} • Wired USB DualSense Active ({connectedCount} connected)"
+                    : $"Player {selectedIdx + 1} • Bluetooth Connected (USB/IP pending)",
+            ConnectedCount = connectedCount,
+            SelectedSlotIndex = selectedIdx,
+            EstimatedBluetoothKbps = totalKbps,
+            AudioBandwidthLabel = bwLabel,
+            ActiveProfileName = _profiles.ActiveProfileName,
+            ForegroundProcessName = _profiles.CurrentForegroundProcess,
+            HapticsPeakLeft = primarySnap?.HapticsPeakLeft ?? 0f,
+            HapticsPeakRight = primarySnap?.HapticsPeakRight ?? 0f,
+            SpeakerPeakLeft = primarySnap?.SpeakerPeakLeft ?? 0f,
+            SpeakerPeakRight = primarySnap?.SpeakerPeakRight ?? 0f,
+            LiveInput = primarySnap?.LiveInput,
+            Slots = slotSnaps
+        };
+
+        CurrentStatus = combined;
+        try { StatusChanged?.Invoke(combined); } catch { }
+    }
+
+    public static (bool allowHdHaptics, bool allowSpeaker, bool preferCompact33) ResolveAudioMode(
+        MultiPadAudioPolicy policy,
+        int slotIndex,
+        int connectedCount)
+    {
+        return policy switch
+        {
+            MultiPadAudioPolicy.ClassicRumbleOnly => (false, false, false),
+            MultiPadAudioPolicy.FullHdAllPads => (true, true, false),
+            MultiPadAudioPolicy.HdFirstTwoClassicRest => slotIndex < 2 ? (true, true, false) : (false, false, false),
+            // AutoSmartBandwidth: full 0x39 for 1-2 pads; compact 206B 0x33 haptics for 3-5 pads (cuts BT load by 62%!)
+            _ => connectedCount >= 3 ? (true, slotIndex == 0, true) : (true, true, false)
+        };
+    }
+
+    public void Dispose()
+    {
+        try { _cts?.Cancel(); } catch { }
+        try { _discoveryLoop?.Wait(2000); } catch { }
+        try { _uiLoop?.Wait(1000); } catch { }
+        lock (_slotsLock)
+        {
+            for (int i = 0; i < MaxSupportedSlots; i++)
+            {
+                _slots[i]?.Dispose();
+                _slots[i] = null;
+            }
+        }
+        _hidHide.Dispose();
+        Win32Hid.timeEndPeriod(1);
+        _cts?.Dispose();
+    }
+
+    private sealed class ActivePadSlot : IDisposable
+    {
+        private readonly NovaBridgeController _owner;
+        private readonly DualSenseBtSession _bt;
+        private readonly LightbarEngine _lightbar = new();
+        private readonly DualSenseTriggers _triggers = new();
+        private readonly TouchpadMouseEngine _touchpad = new();
+        private readonly GyroMouseEngine _gyro = new();
+        private readonly ShortcutsAndPowerEngine _shortcuts = new();
+        private readonly HapticsAudioPipeline _audio = new();
+
+        private readonly object _usbPayloadLock = new();
+        private readonly byte[] _lastGameUsbPayload47 = new byte[47];
+        private volatile bool _stateDirty = true;
+        private volatile bool _usingCompact33;
+        private volatile bool _isUsbAttached;
+        private volatile int _usbPort;
+        private volatile int _pollingHz;
+        private volatile byte _activeR;
+        private volatile byte _activeG = 128;
+        private volatile byte _activeB = 255;
+
+        private DualSenseInputState _latestState = new() { BatteryPercent = 50 };
+        private int _initialBatteryPercent = -1;
+        private long _initialBatteryTicks;
+        private bool _lowBatteryWarned;
+        private UsbIpServer? _usbServer;
+
+        public int SlotIndex { get; }
+        public string DevicePath => _bt.DevicePath;
+        public bool IsGyroActive => _gyro.IsCurrentlyActive;
+
+        public ActivePadSlot(NovaBridgeController owner, int slotIndex, DualSenseBtSession bt)
+        {
+            _owner = owner;
+            SlotIndex = slotIndex;
+            _bt = bt;
+
+            _touchpad.EnabledToggledByChord += enabled =>
+            {
+                _lightbar.TriggerFlash(enabled ? (byte)0 : (byte)255, enabled ? (byte)230 : (byte)65, enabled ? (byte)120 : (byte)65, 420);
+                _stateDirty = true;
+                _owner._settings.Save();
+                _owner.TouchpadMouseToggled?.Invoke(enabled);
+            };
+
+            _shortcuts.PowerOffRequested += reason =>
+            {
+                RequestPowerOff(reason);
+            };
+
+            _shortcuts.MicMuteChanged += muted =>
+            {
+                _stateDirty = true;
+                _owner.NotificationRequested?.Invoke(muted ? "Windows microphone muted." : "Windows microphone unmuted.");
+            };
+
+            _shortcuts.ShortcutTriggered += label =>
+            {
+                NovaLog.Info($"[P{SlotIndex + 1}] Shortcut: {label}");
+            };
+        }
+
+        public void MarkDirty() => _stateDirty = true;
+
+        public void TriggerTestPulse()
+        {
+            _triggers.TriggerTestPulse(1800);
+            _stateDirty = true;
+        }
+
+        public bool RequestPowerOff(string reason)
+        {
+            NovaLog.Info($"[P{SlotIndex + 1}] Powering off controller ({reason})…");
+            if (_bt.BluetoothMac != 0)
+            {
+                bool ok = BluetoothPowerOff.DisconnectBluetoothDevice(_bt.BluetoothMac);
+                if (ok)
+                    _owner.NotificationRequested?.Invoke($"Player {SlotIndex + 1} powered off ({reason}).");
+                return ok;
+            }
+            NovaLog.Warn($"[P{SlotIndex + 1}] Cannot power off: Bluetooth MAC unavailable.");
+            return false;
+        }
+
+        public async Task RunAsync(CancellationToken ct)
+        {
+            NovaLog.Info($"[P{SlotIndex + 1}] Opened Bluetooth {(_bt.IsEdge ? "DualSense Edge" : "DualSense")} MAC={_bt.MacFormatted} (in={_bt.InputLength}B, out={_bt.OutputLength}B)");
+
+            if (_owner._settings.EnableHidHide)
+                _owner._hidHide.CloakDevice(_bt.InstanceId);
+
+            int tcpPort = _owner._settings.TcpPort + SlotIndex;
+            _usbServer = new UsbIpServer(tcpPort, _bt.ProductId, _owner._settings.Realtime1000Hz, _bt.CachedFeatures, SlotIndex, _bt.SerialKey);
+            _usbServer.GameOutputReportReceived += raw =>
+            {
+                if (raw.Length >= 48 && raw[0] == 0x02)
+                {
+                    lock (_usbPayloadLock)
+                    {
+                        Array.Copy(raw, 1, _lastGameUsbPayload47, 0, 47);
+                        byte flags0 = _lastGameUsbPayload47[0];
+                        if ((flags0 & 0x03) != 0)
+                            _audio.SetLegacyRumble(_lastGameUsbPayload47[3], _lastGameUsbPayload47[2]);
+                        _lightbar.ObserveGameOutputReport(_lastGameUsbPayload47);
+                        _triggers.ObserveGameOutputReport(_lastGameUsbPayload47);
+                    }
+                    _stateDirty = true;
+                }
+            };
+            _usbServer.IsoAudioOutReceived += pcm =>
+            {
+                if (_owner._settings.EnableAudioHaptics)
+                    _audio.PushInterleaved4ChPcm(pcm);
+            };
+
+            bool attached = await _usbServer.StartAndAttachAsync(ct);
+            _isUsbAttached = attached;
+            _usbPort = _usbServer.AttachedPort;
+
+            using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var readBuf = new byte[Math.Max(_bt.InputLength, 78)];
+            var usbBuf = new byte[64];
+
+            // Prefetch initial BT report so battery % and LEDs are accurate on the very first packet.
+            for (int attempt = 0; attempt < 4 && !ct.IsCancellationRequested; attempt++)
+            {
+                int initRead = _bt.ReadReport(readBuf, 50);
+                if (initRead > 0 && DualSenseInputState.TryParse(readBuf.AsSpan(0, initRead), out var firstState))
+                {
+                    Volatile.Write(ref _latestState, firstState);
+                    _initialBatteryPercent = firstState.BatteryPercent;
+                    _initialBatteryTicks = Environment.TickCount64;
+                    break;
+                }
+            }
+
+            byte btSeq = 0;
+            byte blockCounter = 0;
+
+            var startState = Volatile.Read(ref _latestState);
+            var effStart = _owner._profiles.ResolveEffectiveSettings(_owner._settings, Environment.TickCount64);
+            var initialLight = _lightbar.Compute(effStart, startState.BatteryPercent, startState.IsCharging, playerSlotIndex: SlotIndex);
+            _activeR = initialLight.R;
+            _activeG = initialLight.G;
+            _activeB = initialLight.B;
+
+            _bt.WriteReport(DualSenseBtPackets.BuildBt32LightbarUnlockReport(
+                ref btSeq, initialLight.R, initialLight.G, initialLight.B, initialLight.PlayerLedMask));
+
+            var initPayload = new byte[47];
+            _triggers.ApplyToPayload(initPayload, effStart);
+            _bt.WriteReport(DualSenseBtPackets.BuildBt31StateReport(
+                initPayload, ref btSeq, false, false, false,
+                initialLight.R, initialLight.G, initialLight.B, initialLight.PlayerLedMask,
+                applyCustomLights: true, unlockLightbarSetup: true,
+                muteLedMode: _shortcuts.GetDesiredMuteLedMode(effStart)));
+
+            // Staggered phase offset per controller slot (0, 4, 8, 12, 16 ms) prevents multi-pad L2CAP collisions.
+            int slotPhaseOffsetMs = SlotIndex * 4;
+            long lastLightPushTicks = 0;
+
+            var outputTask = Task.Factory.StartNew(() =>
+            {
+                Thread.CurrentThread.Priority = ThreadPriority.Highest;
+                if (slotPhaseOffsetMs > 0)
+                    Thread.Sleep(slotPhaseOffsetMs);
+
+                Span<sbyte> haptics128 = stackalloc sbyte[128];
+                Span<byte> opus1 = stackalloc byte[200];
+                Span<byte> opus2 = stackalloc byte[200];
+                var sw = Stopwatch.StartNew();
+                const double twoBlockMs = 1024.0 * 1000.0 / 48000.0; // 21.333 ms
+                double nextSendMs = sw.Elapsed.TotalMilliseconds;
+
+                while (!sessionCts.Token.IsCancellationRequested)
+                {
+                    long now = Environment.TickCount64;
+                    var eff = _owner._profiles.ResolveEffectiveSettings(_owner._settings, now);
+                    int padCount = _owner.ConnectedSlotCount();
+                    var (allowHd, allowSpk, preferCompact33) = ResolveAudioMode(eff.MultiPadAudioPolicy, SlotIndex, padCount);
+
+                    bool hdEnabled = eff.EnableAudioHaptics && allowHd;
+                    bool hapticsStreaming = hdEnabled && _audio.IsAudioActive;
+                    bool speakerActive = hdEnabled && allowSpk && _audio.IsSpeakerActive;
+                    bool useCompact33 = preferCompact33 && !speakerActive;
+                    _usingCompact33 = useCompact33;
+
+                    bool animatedLight = eff.LightbarMode is LightbarMode.Breathing or LightbarMode.Rainbow
+                        or LightbarMode.BatteryGradient or LightbarMode.AudioReactive;
+                    int lightInterval = eff.LightbarMode == LightbarMode.AudioReactive ? 40 : animatedLight ? 55 : 450;
+
+                    if (_stateDirty || (now - lastLightPushTicks) >= lightInterval)
+                    {
+                        _stateDirty = false;
+                        lastLightPushTicks = now;
+
+                        byte[] copy47;
+                        lock (_usbPayloadLock)
+                        {
+                            copy47 = (byte[])_lastGameUsbPayload47.Clone();
+                        }
+
+                        _triggers.ApplyToPayload(copy47, eff);
+                        var snapState = Volatile.Read(ref _latestState);
+                        var light = _lightbar.Compute(
+                            eff, snapState.BatteryPercent, snapState.IsCharging,
+                            playerSlotIndex: SlotIndex, audioEnergy: _audio.CombinedEnergy);
+
+                        _activeR = light.R;
+                        _activeG = light.G;
+                        _activeB = light.B;
+
+                        var pkt31 = DualSenseBtPackets.BuildBt31StateReport(
+                            copy47, ref btSeq, hapticsStreaming, speakerActive, snapState.HeadphonesPlugged,
+                            light.R, light.G, light.B, light.PlayerLedMask,
+                            applyCustomLights: true,
+                            muteLedMode: _shortcuts.GetDesiredMuteLedMode(eff));
+                        _bt.WriteReport(pkt31);
+                    }
+
+                    if (hdEnabled &&
+                        _audio.TryDequeueTwoBlockPacket(eff.EnableRumbleSynth, haptics128, opus1, opus2, out bool hasOpus))
+                    {
+                        var snapState = Volatile.Read(ref _latestState);
+                        bool sendSpeaker = allowSpk && hasOpus;
+                        byte[] audioPkt = (!sendSpeaker && useCompact33)
+                            ? DualSenseBtPackets.BuildBt33CompactHapticsReport(ref btSeq, ref blockCounter, haptics128)
+                            : DualSenseBtPackets.BuildBt39AudioReport(
+                                ref btSeq, ref blockCounter, haptics128, opus1, opus2,
+                                sendSpeaker, snapState.HeadphonesPlugged);
+                        _bt.WriteReport(audioPkt);
+
+                        nextSendMs += twoBlockMs;
+                        double sleepMs = nextSendMs - sw.Elapsed.TotalMilliseconds;
+                        if (sleepMs > 1.5)
+                            Thread.Sleep((int)sleepMs);
+                        else if (sleepMs < -twoBlockMs * 2)
+                            nextSendMs = sw.Elapsed.TotalMilliseconds;
+                    }
+                    else
+                    {
+                        nextSendMs = sw.Elapsed.TotalMilliseconds;
+                        Thread.Sleep(5);
+                    }
+                }
+            }, sessionCts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+            // Foreground input loop
+            int reportCounter = 0;
+            long lastHzTicks = Environment.TickCount64;
+
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    int n = _bt.ReadReport(readBuf, 100);
+                    if (n < 0)
+                    {
+                        NovaLog.Info($"[P{SlotIndex + 1}] Bluetooth DualSense disconnected.");
+                        break;
+                    }
+                    if (n == 0)
+                        continue;
+
+                    if (!DualSenseInputState.TryParse(readBuf.AsSpan(0, n), out var parsed))
+                        continue;
+
+                    Volatile.Write(ref _latestState, parsed);
+                    if (_initialBatteryPercent < 0 || parsed.IsCharging)
+                    {
+                        _initialBatteryPercent = parsed.BatteryPercent;
+                        _initialBatteryTicks = Environment.TickCount64;
+                    }
+
+                    reportCounter++;
+                    long now = Environment.TickCount64;
+                    var eff = _owner._profiles.ResolveEffectiveSettings(_owner._settings, now);
+
+                    // Desktop mouse/gyro/shortcuts run for the currently selected slot (or Player 1) so 5 players don't fight over one cursor.
+                    bool controlsDesktop = SlotIndex == _owner._selectedSlotIndex || _owner.ConnectedSlotCount() == 1;
+                    bool maskTouch = false;
+                    if (controlsDesktop)
+                    {
+                        bool mouseActive = _touchpad.Process(parsed, eff, now);
+                        maskTouch = mouseActive && eff.SuppressTouchpadInGames;
+                        _gyro.Process(parsed, eff);
+                    }
+
+                    // Idle auto-sleep & power-off chord run independently per pad; media/mic shortcuts only on active desktop controller
+                    _shortcuts.Process(parsed, controlsDesktop ? eff : new NovaSettings
+                    {
+                        IdleAutoOffMinutes = eff.IdleAutoOffMinutes,
+                        EnablePowerOffChord = eff.EnablePowerOffChord,
+                        EnableMediaShortcuts = false,
+                        SyncWindowsMicMute = false
+                    }, now);
+
+                    if (DualSenseInputState.TranslateBtToUsb01(readBuf.AsSpan(0, n), usbBuf, maskTouch, eff) == 64)
+                    {
+                        _usbServer.PushInputReport(usbBuf);
+                    }
+
+                    if (eff.LowBatteryAlert && !parsed.IsCharging && parsed.BatteryPercent <= eff.LowBatteryThresholdPercent)
+                    {
+                        if (!_lowBatteryWarned)
+                        {
+                            _lowBatteryWarned = true;
+                            _owner.LowBatteryAlert?.Invoke(parsed.BatteryPercent);
+                        }
+                    }
+                    else if (parsed.IsCharging || parsed.BatteryPercent > eff.LowBatteryThresholdPercent + 5)
+                    {
+                        _lowBatteryWarned = false;
+                    }
+
+                    if (now - lastHzTicks >= 1000)
+                    {
+                        _pollingHz = reportCounter;
+                        reportCounter = 0;
+                        lastHzTicks = now;
+                    }
+                }
+            }
+            finally
+            {
+                sessionCts.Cancel();
+                try { await outputTask; } catch { }
+                _isUsbAttached = false;
+                _owner._hidHide.UncloakDevice(_bt.InstanceId);
+            }
+        }
+
+        public ControllerSlotSnapshot CreateSnapshot()
+        {
+            var st = Volatile.Read(ref _latestState);
+            string eta = ComputeBatteryEta(st);
+            return new ControllerSlotSnapshot
+            {
+                SlotIndex = SlotIndex,
+                IsConnected = true,
+                IsUsbAttached = _isUsbAttached && (_usbServer?.IsClientConnected ?? false),
+                UsbPort = _usbPort,
+                ControllerName = _bt.IsEdge ? "DualSense Edge" : "DualSense Wireless",
+                MacAddress = _bt.MacFormatted,
+                BatteryPercent = st.BatteryPercent,
+                IsCharging = st.IsCharging,
+                IsFull = st.IsBatteryFull,
+                EstimatedTimeRemaining = eta,
+                HeadphonesPlugged = st.HeadphonesPlugged,
+                PollingRateHz = _pollingHz,
+                IsHapticsStreaming = _owner._settings.EnableAudioHaptics && _audio.IsAudioActive,
+                IsSpeakerStreaming = _owner._settings.EnableAudioHaptics && _audio.IsSpeakerActive,
+                UsingCompact33Mode = _usingCompact33,
+                IsMicMuted = _shortcuts.IsMicMuted,
+                IdleSeconds = _shortcuts.IdleSeconds,
+                ActiveLightR = _activeR,
+                ActiveLightG = _activeG,
+                ActiveLightB = _activeB,
+                HapticsPeakLeft = _audio.HapticsPeakLeft,
+                HapticsPeakRight = _audio.HapticsPeakRight,
+                SpeakerPeakLeft = _audio.SpeakerPeakLeft,
+                SpeakerPeakRight = _audio.SpeakerPeakRight,
+                LiveInput = st
+            };
+        }
+
+        private string ComputeBatteryEta(DualSenseInputState st)
+        {
+            if (st.IsBatteryFull) return "Fully Charged";
+            if (st.IsCharging) return "Charging via USB-C";
+            if (_initialBatteryPercent > st.BatteryPercent && _initialBatteryTicks > 0)
+            {
+                double elapsedHours = (Environment.TickCount64 - _initialBatteryTicks) / 3600000.0;
+                double drop = _initialBatteryPercent - st.BatteryPercent;
+                if (elapsedHours > 0.05 && drop >= 5)
+                {
+                    double hrsLeft = Math.Clamp(st.BatteryPercent / (drop / elapsedHours), 0.2, 18.0);
+                    return $"~{hrsLeft:0.0}h left";
+                }
+            }
+            // Typical DualSense wireless battery curve (~8.5h full charge)
+            double est = Math.Clamp(st.BatteryPercent / 100.0 * 8.5, 0.2, 9.0);
+            return $"~{est:0.0}h est.";
+        }
+
+        public void Dispose()
+        {
+            try { _usbServer?.Dispose(); } catch { }
+            try { _bt.Dispose(); } catch { }
+        }
+    }
+}
