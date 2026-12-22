@@ -572,7 +572,8 @@ public sealed class NovaBridgeController : IDisposable
 
         private int _lastSentPlayerLedMask = -1;
         private long _btUnlockedAtTicks;
-        private bool _postUnlockLedSynced;
+        private long _lastPlayerLedHeartbeatTicks;
+        private long _cableResyncDeadlineTicks;
         private int _lastLoggedBatByte = -1;
 
         private DualSenseInputState _latestState = new() { BatteryPercent = 50 };
@@ -762,10 +763,11 @@ public sealed class NovaBridgeController : IDisposable
             _activeB = initialLight.B;
             _activePlayerLedMask = initialLight.PlayerLedMask;
             _activePlayerLedBrightness = 0;
-            // Re-assert player LEDs once ~500ms after BT 0x32 unlock settles so firmware never stays on 1 default LED
+            // Re-assert player LEDs after BT 0x32 unlock settles AND after any USB-C plug/unplug enumeration!
             _lastSentPlayerLedMask = initialLight.PlayerLedMask;
             _btUnlockedAtTicks = Environment.TickCount64;
-            _postUnlockLedSynced = false;
+            _lastPlayerLedHeartbeatTicks = _btUnlockedAtTicks;
+            _cableResyncDeadlineTicks = _btUnlockedAtTicks + 1200;
             var (initHwR, initHwG, initHwB) = LightbarEngine.CalibrateForHardwareLed(
                 initialLight.R, initialLight.G, initialLight.B, initialLight.OverrideGame && effStart.LightbarColorCalibration);
 
@@ -853,18 +855,22 @@ public sealed class NovaBridgeController : IDisposable
                         _activePlayerLedMask = light.PlayerLedMask;
                         _activePlayerLedBrightness = 0;
 
-                        bool postUnlockSync = !_postUnlockLedSynced && (now - _btUnlockedAtTicks) >= 500;
                         bool playerLedsChanged = light.PlayerLedMask != _lastSentPlayerLedMask;
-                        bool sendPlayerLeds = playerLedsChanged || postUnlockSync;
+                        bool cableResyncDue = _cableResyncDeadlineTicks > 0 && now >= _cableResyncDeadlineTicks;
+                        bool steadyHeartbeat = (now - _lastPlayerLedHeartbeatTicks) >= 3000;
+                        bool sendPlayerLeds = playerLedsChanged || cableResyncDue || steadyHeartbeat;
                         if (sendPlayerLeds)
                         {
                             _lastSentPlayerLedMask = light.PlayerLedMask;
-                            if (postUnlockSync) _postUnlockLedSynced = true;
+                            _lastPlayerLedHeartbeatTicks = now;
+                            if (cableResyncDue) _cableResyncDeadlineTicks = 0;
                         }
 
                         var (hwR, hwG, hwB) = LightbarEngine.CalibrateForHardwareLed(
                             light.R, light.G, light.B, light.OverrideGame && eff.LightbarColorCalibration);
 
+                        // Use smooth hardware fade (instant=false) when the LED count actually changes,
+                        // and instant=true (bit 0x20) on unchanged steady/post-plug resyncs so already-lit LEDs never flicker!
                         var pkt31 = DualSenseBtPackets.BuildBt31StateReport(
                             copy47, ref btSeq, hapticsStreaming, speakerActive, snapState.HeadphonesPlugged,
                             hwR, hwG, hwB, light.PlayerLedMask,
@@ -873,7 +879,7 @@ public sealed class NovaBridgeController : IDisposable
                             playerLedBrightness: 0,
                             updatePlayerLeds: sendPlayerLeds,
                             updatePlayerLedBrightness: false,
-                            instantPlayerLeds: false);
+                            instantPlayerLeds: !playerLedsChanged);
                         _bt.WriteReport(pkt31);
                     }
 
@@ -927,9 +933,17 @@ public sealed class NovaBridgeController : IDisposable
                     Volatile.Write(ref _latestState, parsed);
                     if (parsed.BatteryRawStatusByte != _lastLoggedBatByte)
                     {
+                        int prevStatus = _lastLoggedBatByte >= 0 ? (_lastLoggedBatByte >> 4) & 0x0F : -1;
                         _lastLoggedBatByte = parsed.BatteryRawStatusByte;
                         int chargeStatus = (parsed.BatteryRawStatusByte >> 4) & 0x0F;
                         NovaLog.Info($"[P{SlotIndex + 1}] Battery telemetry: {parsed.BatteryPercent}% (raw=0x{parsed.BatteryRawStatusByte:X2}, status=0x{chargeStatus:X}, level={parsed.BatteryRawLevel})");
+                        // When USB-C cable is plugged/unplugged, DualSense USB enumeration resets player LEDs ~500-900ms later;
+                        // schedule a post-enumeration resync so NovaSense's BatteryBar restores automatically!
+                        if (prevStatus >= 0 && chargeStatus != prevStatus)
+                        {
+                            _cableResyncDeadlineTicks = Environment.TickCount64 + 1000;
+                            _stateDirty = true;
+                        }
                     }
                     if (_initialBatteryPercent < 0 || parsed.IsCharging)
                     {
