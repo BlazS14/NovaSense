@@ -28,8 +28,10 @@ public sealed class HapticsAudioPipeline
     private int _hapRead;
     private int _hapCount;
 
-    private readonly short[] _opusAccum = new short[OpusChunkFrames * 2 * 4];
-    private int _opusAccumFrames;
+    private readonly short[] _opusResampled = new short[OpusChunkFrames * 2 * 2]; // 960 stereo frames (2 x 480)
+    // Continuous 2-frame boundary history for click-free Catmull-Rom cubic 1024->960 resampling across packets
+    private short _prevSpkL0, _prevSpkL1, _prevSpkR0, _prevSpkR1;
+    private bool _hasPrevSpk;
 
     private readonly IOpusEncoder? _encoder;
     private long _lastAudioTicks;
@@ -73,7 +75,10 @@ public sealed class HapticsAudioPipeline
             _encoder = OpusCodecFactory.CreateEncoder(48000, 2, OpusApplication.OPUS_APPLICATION_RESTRICTED_LOWDELAY);
             _encoder.Bitrate = 160000;
             _encoder.UseVBR = false;
-            _encoder.Complexity = 2;
+            _encoder.UseConstrainedVBR = false;
+            _encoder.ForceMode = OpusMode.MODE_CELT_ONLY;
+            _encoder.Bandwidth = OpusBandwidth.OPUS_BANDWIDTH_FULLBAND;
+            _encoder.Complexity = 5;
         }
         catch (Exception ex)
         {
@@ -96,7 +101,7 @@ public sealed class HapticsAudioPipeline
 
     public bool IsSpeakerActive =>
         _encoder != null &&
-        Environment.TickCount64 - Interlocked.Read(ref _lastSpeakerTicks) < 180;
+        Environment.TickCount64 - Interlocked.Read(ref _lastSpeakerTicks) < 1500;
 
     public void SetLegacyRumble(byte heavy, byte light)
     {
@@ -146,7 +151,7 @@ public sealed class HapticsAudioPipeline
                 _hapRead = _hapWrite;
                 _spkCount = 0;
                 _spkRead = _spkWrite;
-                _opusAccumFrames = 0;
+                _hasPrevSpk = false;
             }
             _spkPeakL *= 0.5f;
             _spkPeakR *= 0.5f;
@@ -261,7 +266,8 @@ public sealed class HapticsAudioPipeline
         Span<byte> opus1,
         Span<byte> opus2,
         out bool hasSpeaker,
-        float hapticsGain = 1.00f)
+        float hapticsGain = 1.00f,
+        bool headphonesPlugged = false)
     {
         hasSpeaker = false;
         haptics128[..HapticsSamplesBytes].Clear();
@@ -387,41 +393,104 @@ public sealed class HapticsAudioPipeline
             haptics128[i * 2 + 1] = FloatToSByte(fR);
         }
 
-        // Encode speaker PCM into two exact 200-byte CELT Opus frames (480 stereo samples each).
+        // Encode speaker PCM into two exact 200-byte CELT Fullband CBR Opus frames (480 stereo samples each).
+        // DualSense Bluetooth 0x39 packets carry 1024 USB 48kHz input frames (21.333 ms) paired with 960 Opus
+        // samples (2 x 480) played across that exact 21.333 ms slot! Resampling 1024 -> 960 with continuous
+        // Catmull-Rom cubic interpolation locks speaker audio 1:1 to the hardware clock with ZERO buffer
+        // overflow, ZERO 47 Hz sample chopping, and natural pitch.
         if (IsSpeakerActive && _encoder != null)
         {
-            for (int i = 0; i < FramesPerTwoBlock; i++)
+            // On USB 4ch DualSense, mono controller-speaker calls often arrive only on Ch 1 (Right) with Ch 0 silent.
+            // Mirror a single active channel onto both L & R for the internal mono speaker (0xD3) while preserving
+            // full stereo whenever both channels carry signal or 3.5mm headphones (0xD6) are plugged in.
+            if (!headphonesPlugged)
             {
-                int dst = (_opusAccumFrames + i) * 2;
-                if (dst + 1 < _opusAccum.Length)
+                int absMaxL = 0, absMaxR = 0;
+                for (int i = 0; i < FramesPerTwoBlock; i++)
                 {
-                    _opusAccum[dst] = spkBlock[i * 2];
-                    _opusAccum[dst + 1] = spkBlock[i * 2 + 1];
+                    int aL = Math.Abs((int)spkBlock[i * 2]);
+                    int aR = Math.Abs((int)spkBlock[i * 2 + 1]);
+                    if (aL > absMaxL) absMaxL = aL;
+                    if (aR > absMaxR) absMaxR = aR;
+                }
+                if (absMaxL < 32 && absMaxR >= 32)
+                {
+                    for (int i = 0; i < FramesPerTwoBlock; i++)
+                        spkBlock[i * 2] = spkBlock[i * 2 + 1];
+                }
+                else if (absMaxR < 32 && absMaxL >= 32)
+                {
+                    for (int i = 0; i < FramesPerTwoBlock; i++)
+                        spkBlock[i * 2 + 1] = spkBlock[i * 2];
                 }
             }
-            _opusAccumFrames = Math.Min(_opusAccumFrames + FramesPerTwoBlock, _opusAccum.Length / 2);
 
-            if (_opusAccumFrames >= OpusChunkFrames * 2)
+            const int outFrames = OpusChunkFrames * 2; // 960
+            const double ratio = (double)FramesPerTwoBlock / outFrames; // 1024 / 960 = 16 / 15
+
+            short pL0 = _hasPrevSpk ? _prevSpkL0 : spkBlock[0];
+            short pL1 = _hasPrevSpk ? _prevSpkL1 : spkBlock[0];
+            short pR0 = _hasPrevSpk ? _prevSpkR0 : spkBlock[1];
+            short pR1 = _hasPrevSpk ? _prevSpkR1 : spkBlock[1];
+
+            for (int o = 0; o < outFrames; o++)
             {
-                bool ok1 = EncodeFixed200(_encoder, _opusAccum.AsSpan(0, OpusChunkFrames * 2), opus1);
-                bool ok2 = EncodeFixed200(_encoder, _opusAccum.AsSpan(OpusChunkFrames * 2, OpusChunkFrames * 2), opus2);
+                double srcPos = o * ratio;
+                int idx = (int)srcPos;
+                float t = (float)(srcPos - idx);
 
-                int remaining = _opusAccumFrames - OpusChunkFrames * 2;
-                if (remaining > 0)
-                {
-                    Array.Copy(_opusAccum, OpusChunkFrames * 4, _opusAccum, 0, remaining * 2);
-                }
-                _opusAccumFrames = remaining;
+                short l0 = GetSpkSample(spkBlock, idx - 1, 0, pL0, pL1);
+                short l1 = GetSpkSample(spkBlock, idx,     0, pL0, pL1);
+                short l2 = GetSpkSample(spkBlock, idx + 1, 0, pL0, pL1);
+                short l3 = GetSpkSample(spkBlock, idx + 2, 0, pL0, pL1);
 
-                hasSpeaker = ok1 && ok2;
+                short r0 = GetSpkSample(spkBlock, idx - 1, 1, pR0, pR1);
+                short r1 = GetSpkSample(spkBlock, idx,     1, pR0, pR1);
+                short r2 = GetSpkSample(spkBlock, idx + 1, 1, pR0, pR1);
+                short r3 = GetSpkSample(spkBlock, idx + 2, 1, pR0, pR1);
+
+                _opusResampled[o * 2] = CatmullRomSample(l0, l1, l2, l3, t);
+                _opusResampled[o * 2 + 1] = CatmullRomSample(r0, r1, r2, r3, t);
             }
+
+            _prevSpkL0 = spkBlock[(FramesPerTwoBlock - 2) * 2];
+            _prevSpkR0 = spkBlock[(FramesPerTwoBlock - 2) * 2 + 1];
+            _prevSpkL1 = spkBlock[(FramesPerTwoBlock - 1) * 2];
+            _prevSpkR1 = spkBlock[(FramesPerTwoBlock - 1) * 2 + 1];
+            _hasPrevSpk = true;
+
+            bool ok1 = EncodeFixed200(_encoder, _opusResampled.AsSpan(0, OpusChunkFrames * 2), opus1);
+            bool ok2 = EncodeFixed200(_encoder, _opusResampled.AsSpan(OpusChunkFrames * 2, OpusChunkFrames * 2), opus2);
+            hasSpeaker = ok1 && ok2;
         }
         else
         {
-            _opusAccumFrames = 0;
+            _hasPrevSpk = false;
         }
 
         return true;
+    }
+
+    private static short GetSpkSample(ReadOnlySpan<short> spkBlock, int frameIdx, int ch, short prev0, short prev1)
+    {
+        if (frameIdx == -2) return prev0;
+        if (frameIdx == -1) return prev1;
+        if (frameIdx < 0) return spkBlock[ch];
+        if (frameIdx >= FramesPerTwoBlock) return spkBlock[(FramesPerTwoBlock - 1) * 2 + ch];
+        return spkBlock[frameIdx * 2 + ch];
+    }
+
+    private static short CatmullRomSample(short y0, short y1, short y2, short y3, float t)
+    {
+        float t2 = t * t;
+        float t3 = t2 * t;
+        float v = 0.5f * (
+            (2f * y1) +
+            (-y0 + y2) * t +
+            (2f * y0 - 5f * y1 + 4f * y2 - y3) * t2 +
+            (-y0 + 3f * y1 - 3f * y2 + y3) * t3);
+        int q = (int)MathF.Round(v);
+        return (short)Math.Clamp(q, short.MinValue, short.MaxValue);
     }
 
     private static bool EncodeFixed200(IOpusEncoder encoder, ReadOnlySpan<short> pcm480Stereo, Span<byte> outBuf)

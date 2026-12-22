@@ -1298,8 +1298,9 @@ public sealed class NovaBridgeController : IDisposable
                         Interlocked.Increment(ref _diagTx31Count);
                     }
 
+                    var snapForAudio = Volatile.Read(ref _latestState);
                     if (hapticsStreaming &&
-                        _audio.TryDequeueTwoBlockPacket(eff.EnableRumbleSynth, haptics128, opus1, opus2, out bool hasOpus, (float)eff.HapticsGain))
+                        _audio.TryDequeueTwoBlockPacket(eff.EnableRumbleSynth, haptics128, opus1, opus2, out bool hasOpus, (float)eff.HapticsGain, snapForAudio.HeadphonesPlugged))
                     {
                         for (int b = 0; b < 128; b++)
                         {
@@ -1307,13 +1308,12 @@ public sealed class NovaBridgeController : IDisposable
                             if (av > _diagMaxByte) _diagMaxByte = av;
                         }
 
-                        var snapState = Volatile.Read(ref _latestState);
                         bool sendSpeaker = allowSpk && hasOpus;
                         byte[] audioPkt = (!sendSpeaker && useCompact33)
                             ? DualSenseBtPackets.BuildBt33CompactHapticsReport(ref btSeq, ref blockCounter, haptics128)
                             : DualSenseBtPackets.BuildBt39AudioReport(
                                 ref btSeq, ref blockCounter, haptics128, opus1, opus2,
-                                sendSpeaker, snapState.HeadphonesPlugged);
+                                sendSpeaker, snapForAudio.HeadphonesPlugged);
                         _bt.WriteReport(audioPkt);
                         Interlocked.Increment(ref _diagTx39Count);
 

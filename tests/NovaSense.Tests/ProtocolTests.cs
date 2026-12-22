@@ -541,4 +541,37 @@ public sealed class ProtocolTests
         Assert.False(DualSenseInputState.TryParse(micPkt, out _));
         Assert.Equal(0, DualSenseInputState.TranslateBtToUsb01(micPkt, usbOut, maskTouchpad: false));
     }
+
+    [Fact]
+    public void SpeakerOpusPipeline_Resamples1024To960ContinuouslyAsCeltFullband200B()
+    {
+        var pipeline = new HapticsAudioPipeline();
+        var hap128 = new sbyte[128];
+        var opus1 = new byte[200];
+        var opus2 = new byte[200];
+
+        // Stream 40 consecutive 1024-frame blocks (~0.85s) of single-channel right-only mono voice tone (like USB speaker calls!)
+        var block = new byte[1024 * 8];
+        int sampleIdx = 0;
+        for (int p = 0; p < 40; p++)
+        {
+            for (int i = 0; i < 1024; i++, sampleIdx++)
+            {
+                short voice = (short)(Math.Sin(2.0 * Math.PI * 440.0 * sampleIdx / 48000.0) * 14000);
+                BitConverter.TryWriteBytes(block.AsSpan(i * 8 + 0, 2), (short)0); // Ch0 silent
+                BitConverter.TryWriteBytes(block.AsSpan(i * 8 + 2, 2), voice);    // Ch1 mono speaker voice
+                BitConverter.TryWriteBytes(block.AsSpan(i * 8 + 4, 2), (short)0);
+                BitConverter.TryWriteBytes(block.AsSpan(i * 8 + 6, 2), (short)0);
+            }
+            pipeline.PushInterleaved4ChPcm(block);
+            Assert.True(pipeline.TryDequeueTwoBlockPacket(false, hap128, opus1, opus2, out bool hasSpeaker, 1.0f, headphonesPlugged: false));
+            Assert.True(hasSpeaker);
+            // RFC 6716 Table 2: Config 30 (CELT-only Fullband 10ms = 0xF0) | Stereo (0x04) | 1 frame (0x00) = 0xF4!
+            Assert.Equal(0xF4, opus1[0]);
+            Assert.Equal(0xF4, opus2[0]);
+            // CBR 160 kbps 10ms frame fills out to 200 bytes (non-zero tail / active payload)
+            Assert.Contains(opus1, b => b != 0);
+            Assert.Contains(opus2, b => b != 0);
+        }
+    }
 }
