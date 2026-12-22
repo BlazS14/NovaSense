@@ -46,12 +46,14 @@ public sealed class UsbIpServer : IDisposable
 
     private long _lastIsoOutDoneTicks;
     private long _lastIsoInDoneTicks;
+    private volatile bool _everImported;
 
     public int AttachedPort { get; private set; }
     public bool IsClientConnected => _stream != null;
 
     public event Action<byte[]>? GameOutputReportReceived;
     public event Action<byte[]>? IsoAudioOutReceived;
+    public event Action<int>? AttachedPortResolved;
 
     public UsbIpServer(
         int tcpPort,
@@ -88,26 +90,54 @@ public sealed class UsbIpServer : IDisposable
         }
     }
 
-    public async Task<bool> StartAndAttachAsync(CancellationToken outerCt)
+    public void StartListening(CancellationToken outerCt)
     {
+        if (_listener != null)
+            return;
+
         _cts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
         _listener = new TcpListener(IPAddress.Loopback, _port);
         _listener.Start(2);
         NovaLog.Info($"USB/IP server listening on 127.0.0.1:{_port} (PID 0x{_pid:X4}, 480 Mbps High-Speed)");
 
         _acceptTask = Task.Run(() => AcceptLoopAsync(_cts.Token), _cts.Token);
+    }
 
-        // Run usbip.exe attach with --tcp-port BEFORE 'attach' and --terse AFTER 'attach'.
-        AttachedPort = await AttachLoopbackAsync(_port, _busId, _cts.Token);
+    public async Task<bool> AttachAsync(CancellationToken outerCt)
+    {
+        StartListening(outerCt);
+        var ct = _cts?.Token ?? outerCt;
+
+        // Clean up any stale/zombie VHCI imports left over for this exact loopback slot before attaching.
+        DetachStaleLoopbackPorts(_port, _busId);
+
+        // Run usbip.exe attach with a bounded wait so a background game holding PnP handles can never deadlock startup.
+        AttachedPort = await AttachLoopbackAsync(_port, _busId, ct);
+        if (AttachedPort <= 0 && (_everImported || IsClientConnected))
+        {
+            var discovered = FindLoopbackPorts(_port, _busId);
+            if (discovered.Count > 0)
+                AttachedPort = discovered[^1];
+        }
+
         if (AttachedPort > 0)
         {
             NovaLog.Info($"usbip-win2 attached virtual DualSense on VHCI port {AttachedPort}.");
+            try { AttachedPortResolved?.Invoke(AttachedPort); } catch { }
+            return true;
+        }
+
+        if (_everImported || IsClientConnected)
+        {
+            NovaLog.Info("usbip-win2 virtual DualSense stream active (port pending PnP completion).");
             return true;
         }
 
         NovaLog.Warn("usbip-win2 attach did not report a port number.");
         return false;
     }
+
+    public Task<bool> StartAndAttachAsync(CancellationToken outerCt) => AttachAsync(outerCt);
 
     public void PushInputReport(ReadOnlySpan<byte> usbReport64)
     {
@@ -167,6 +197,7 @@ public sealed class UsbIpServer : IDisposable
                     return;
 
                 SendOpRepImport(stream);
+                _everImported = true;
                 NovaLog.Info($"OP_REQ_IMPORT '{_busId}' accepted; entering URB streaming phase.");
 
                 // Phase 2: URB loop
@@ -557,16 +588,34 @@ public sealed class UsbIpServer : IDisposable
             using var proc = Process.Start(psi);
             if (proc == null) return 0;
 
-            string stdout = await proc.StandardOutput.ReadToEndAsync(ct);
-            string stderr = await proc.StandardError.ReadToEndAsync(ct);
-            await proc.WaitForExitAsync(ct);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
+
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+            var stderrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+
+            try
+            {
+                await proc.WaitForExitAsync(timeoutCts.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // usbip.exe attach occasionally stays open if a running game immediately grabs the new HID device mid-PnP.
+                // Detach its CLI wrapper cleanly while leaving the live VHCI kernel connection running!
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                NovaLog.Info($"usbip attach CLI wait timed out after 8s; checking active VHCI port for {busId}…");
+                var ports = FindLoopbackPorts(tcpPort, busId);
+                return ports.Count > 0 ? ports[^1] : 0;
+            }
+
+            string stdout = await stdoutTask;
+            string stderr = await stderrTask;
 
             if (proc.ExitCode == 0)
             {
                 var line = stdout.Trim();
                 if (int.TryParse(line, out int portNum) && portNum > 0)
                     return portNum;
-                // Fallback: extract trailing integer from any verbose message
                 var digits = new string(line.Where(char.IsDigit).ToArray());
                 if (int.TryParse(digits, out int parsed) && parsed > 0)
                     return parsed;
@@ -580,6 +629,70 @@ public sealed class UsbIpServer : IDisposable
         {
             NovaLog.Warn($"usbip attach exception: {ex.Message}");
             return 0;
+        }
+    }
+
+    public static List<int> ParseLoopbackPortNumbers(string usbipPortOutput, int tcpPort, string busId)
+    {
+        var result = new List<int>();
+        if (string.IsNullOrWhiteSpace(usbipPortOutput))
+            return result;
+
+        string target = $"usbip://127.0.0.1:{tcpPort}/{busId}";
+        int currentPort = -1;
+        foreach (var rawLine in usbipPortOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim();
+            if (line.StartsWith("Port ", StringComparison.OrdinalIgnoreCase))
+            {
+                currentPort = -1;
+                int colon = line.IndexOf(':');
+                if (colon > 5 && int.TryParse(line.Substring(5, colon - 5).Trim(), out int p) && p > 0)
+                    currentPort = p;
+            }
+            else if (currentPort > 0 && line.Contains(target, StringComparison.OrdinalIgnoreCase))
+            {
+                result.Add(currentPort);
+                currentPort = -1;
+            }
+        }
+        return result;
+    }
+
+    public static List<int> FindLoopbackPorts(int tcpPort, string busId)
+    {
+        if (!System.IO.File.Exists(UsbipExePath))
+            return [];
+
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = UsbipExePath,
+                Arguments = "port",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            });
+            if (proc == null) return [];
+            string stdout = proc.StandardOutput.ReadToEnd();
+            proc.WaitForExit(3000);
+            return ParseLoopbackPortNumbers(stdout, tcpPort, busId);
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    public static void DetachStaleLoopbackPorts(int tcpPort, string busId)
+    {
+        var stale = FindLoopbackPorts(tcpPort, busId);
+        foreach (int p in stale)
+        {
+            NovaLog.Info($"Detaching stale USB/IP VHCI port {p} (127.0.0.1:{tcpPort}/{busId})…");
+            DetachPort(p);
         }
     }
 
@@ -628,6 +741,10 @@ public sealed class UsbIpServer : IDisposable
         {
             DetachPort(AttachedPort);
             AttachedPort = 0;
+        }
+        else if (_everImported)
+        {
+            DetachStaleLoopbackPorts(_port, _busId);
         }
         try { _listener?.Stop(); } catch { }
         try { _acceptTask?.Wait(1000); } catch { }

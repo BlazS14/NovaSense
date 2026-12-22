@@ -602,11 +602,32 @@ public sealed class NovaBridgeController : IDisposable
                     _audio.PushInterleaved4ChPcm(pcm);
             };
 
-            bool attached = await _usbServer.StartAndAttachAsync(ct);
-            _isUsbAttached = attached;
-            _usbPort = _usbServer.AttachedPort;
-
             using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+            // Start USB/IP TCP listener immediately and run usbip.exe attach asynchronously so a game
+            // already running in the background can NEVER block LEDs, 5-LED bar, trackpad, gyro, or HID input!
+            _usbServer.AttachedPortResolved += port =>
+            {
+                _usbPort = port;
+                _isUsbAttached = true;
+            };
+            _usbServer.StartListening(sessionCts.Token);
+            var attachTask = Task.Run(async () =>
+            {
+                try
+                {
+                    bool attached = await _usbServer.AttachAsync(sessionCts.Token);
+                    _isUsbAttached = attached;
+                    if (_usbServer.AttachedPort > 0)
+                        _usbPort = _usbServer.AttachedPort;
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    NovaLog.Warn($"[P{SlotIndex + 1}] Background USB/IP attach error: {ex.Message}");
+                }
+            }, sessionCts.Token);
+
             var readBuf = new byte[Math.Max(_bt.InputLength, 78)];
             var usbBuf = new byte[64];
 
@@ -843,6 +864,7 @@ public sealed class NovaBridgeController : IDisposable
             {
                 sessionCts.Cancel();
                 try { await outputTask; } catch { }
+                try { await attachTask; } catch { }
                 _isUsbAttached = false;
                 _owner._hidHide.UncloakDevice(_bt.InstanceId);
             }
@@ -856,8 +878,8 @@ public sealed class NovaBridgeController : IDisposable
             {
                 SlotIndex = SlotIndex,
                 IsConnected = true,
-                IsUsbAttached = _isUsbAttached && (_usbServer?.IsClientConnected ?? false),
-                UsbPort = _usbPort,
+                IsUsbAttached = (_isUsbAttached || (_usbServer?.IsClientConnected ?? false)) && (_usbServer?.IsClientConnected ?? false),
+                UsbPort = _usbPort > 0 ? _usbPort : (_usbServer?.AttachedPort ?? 0),
                 ControllerName = _bt.IsEdge ? "DualSense Edge" : "DualSense Wireless",
                 MacAddress = _bt.MacFormatted,
                 BatteryPercent = st.BatteryPercent,

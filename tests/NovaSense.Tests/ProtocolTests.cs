@@ -250,4 +250,28 @@ public sealed class ProtocolTests
         Assert.True(yieldedLedsOnly.OverrideGame);
         Assert.Equal((byte)0x0A, yieldedLedsOnly.PlayerLedMask);
     }
+
+    [Fact]
+    public void UsbIpServer_ParsesStaleLoopbackPortsByExactPortAndBusId()
+    {
+        const string sample = """
+            Imported USB devices
+            ====================
+            Port 01: device in use at High Speed(480Mbps)
+                     Sony Corp. : DualSense wireless controller (PS5) (054c:0ce6)
+                       -> usbip://127.0.0.1:3241/1-1
+            Port 02: device in use at High Speed(480Mbps)
+                     Sony Corp. : DualSense wireless controller (PS5) (054c:0ce6)
+                       -> usbip://127.0.0.1:3241/1-1
+            Port 03: device in use at High Speed(480Mbps)
+                     Sony Corp. : DualSense wireless controller (PS5) (054c:0ce6)
+                       -> usbip://127.0.0.1:3242/1-2
+            """;
+
+        var slot1 = NovaSense.Core.UsbIp.UsbIpServer.ParseLoopbackPortNumbers(sample, 3241, "1-1");
+        Assert.Equal([1, 2], slot1);
+
+        var slot2 = NovaSense.Core.UsbIp.UsbIpServer.ParseLoopbackPortNumbers(sample, 3242, "1-2");
+        Assert.Equal([3], slot2);
+    }
 }
