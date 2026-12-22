@@ -510,4 +510,35 @@ public sealed class ProtocolTests
         triggers.ApplyToPayload(p2, s, forcePreview: false, onlyIfChanged: true);
         Assert.Equal(0x00, p2[0] & 0x0C); // Unchanged idle heartbeat suppresses redundant trigger write!
     }
+
+    [Fact]
+    public void Bt31InputParser_RejectsBluetoothOpusAudioReturnPackets()
+    {
+        // Standard BT 0x31 HID input report has (buf[1] & 0x02) == 0 -> accepted!
+        var hidPkt = new byte[78];
+        hidPkt[0] = 0x31;
+        hidPkt[1] = 0x01; // bit 1 = 0 -> HID controller state
+        hidPkt[2 + 0] = 128;
+        hidPkt[2 + 1] = 128;
+        hidPkt[2 + 52] = 0x07; // 90% battery
+        Assert.True(DualSenseInputState.TryParse(hidPkt, out var parsed));
+        Assert.Equal(90, parsed.BatteryPercent);
+
+        var usbOut = new byte[64];
+        Assert.Equal(64, DualSenseInputState.TranslateBtToUsb01(hidPkt, usbOut, maskTouchpad: false));
+
+        // 100 Hz BT 0x31 Opus microphone audio return packet has (buf[1] & 0x02) != 0 -> MUST BE REJECTED!
+        var micPkt = new byte[78];
+        micPkt[0] = 0x31;
+        micPkt[1] = 0x02; // bit 1 = 1 -> Opus audio return frame!
+        micPkt[2 + 9] = 0x01;  // would look like PS button
+        micPkt[2 + 8] = 0x01;  // would look like L1
+        micPkt[2 + 52] = 0xF9; // random Opus byte
+        Assert.False(DualSenseInputState.TryParse(micPkt, out _));
+        Assert.Equal(0, DualSenseInputState.TranslateBtToUsb01(micPkt, usbOut, maskTouchpad: false));
+
+        micPkt[1] = 0x13; // bit 1 still set (0x02) -> still rejected!
+        Assert.False(DualSenseInputState.TryParse(micPkt, out _));
+        Assert.Equal(0, DualSenseInputState.TranslateBtToUsb01(micPkt, usbOut, maskTouchpad: false));
+    }
 }

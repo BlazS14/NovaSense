@@ -1086,12 +1086,12 @@ public sealed class NovaBridgeController : IDisposable
             var usbBuf = new byte[64];
 
             // Prefetch initial BT report so battery % and LEDs are accurate on the very first packet.
-            for (int attempt = 0; attempt < 4 && !ct.IsCancellationRequested; attempt++)
+            for (int attempt = 0; attempt < 8 && !ct.IsCancellationRequested; attempt++)
             {
                 int initRead = _bt.ReadReport(readBuf, 50);
-                if (initRead >= 78 && readBuf[0] == 0x31 && !Crc32DualSense.VerifyInputCrc(readBuf.AsSpan(0, 78)))
+                if (initRead < 78 || readBuf[0] != 0x31 || (readBuf[1] & 0x02) != 0 || !Crc32DualSense.VerifyInputCrc(readBuf.AsSpan(0, 78)))
                     continue;
-                if (initRead > 0 && DualSenseInputState.TryParse(readBuf.AsSpan(0, initRead), out var firstState))
+                if (DualSenseInputState.TryParse(readBuf.AsSpan(0, initRead), out var firstState))
                 {
                     Volatile.Write(ref _latestState, firstState);
                     _initialBatteryPercent = firstState.BatteryPercent;
@@ -1323,9 +1323,19 @@ public sealed class NovaBridgeController : IDisposable
                     if (n == 0)
                         continue;
 
-                    // CRITICAL SAFETY GUARD: Bluetooth sessions ONLY accept full 78-byte BT 0x31 HID input reports
-                    // with a valid IEEE CRC-32 (seed 0xA1) AND normal HID payload flag (never short 0x01 or BT audio-return
-                    // packets, which would otherwise look like all-zero sticks/buttons or random phantom presses!).
+                    // CRITICAL SAFETY GUARD:
+                    // 1) Report ID MUST be 0x31 and length >= 78 bytes.
+                    // 2) Bit 1 (0x02) of byte 1 indicates a 100 Hz Bluetooth Opus microphone audio return packet that
+                    //    DualSense firmware automatically multiplexes onto Report ID 0x31 whenever 0x39 audio/haptics
+                    //    streaming is active! Those packets carry valid CRC-32s with 71 bytes of Opus audio at [3..73]
+                    //    and MUST NEVER be parsed as controller HID inputs!
+                    // 3) IEEE CRC-32 (seed 0xA1) MUST match.
+                    if (readBuf[0] == 0x31 && n >= 78 && (readBuf[1] & 0x02) != 0)
+                    {
+                        // Valid Bluetooth Opus mic-audio return packet (expected at 100 Hz while 0x39 audio streams).
+                        continue;
+                    }
+
                     if (readBuf[0] != 0x31 || n < 78 || !Crc32DualSense.VerifyInputCrc(readBuf.AsSpan(0, 78)))
                     {
                         crcDropCounter++;

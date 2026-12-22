@@ -87,7 +87,12 @@ public sealed record DualSenseInputState
         state = default!;
         int p;
         if (report.Length >= 78 && report[0] == 0x31)
-            p = 2; // Bluetooth 0x31 has 1 reserved/sequence byte after report ID
+        {
+            // Bit 1 (0x02) of byte 1 marks a 100 Hz Bluetooth Opus microphone audio return packet (not HID controller input!).
+            if ((report[1] & 0x02) != 0)
+                return false;
+            p = 2; // Bluetooth 0x31 has 1 header byte after report ID
+        }
         else if (report.Length >= 64 && report[0] == 0x01)
             p = 1; // USB 0x01 payload starts right after report ID
         else
@@ -208,6 +213,9 @@ public sealed record DualSenseInputState
 
         if (btReport.Length >= 65 && btReport[0] == 0x31)
         {
+            // Never translate a Bluetooth 0x31 Opus microphone audio packet ((btReport[1] & 0x02) != 0) into USB HID input!
+            if ((btReport[1] & 0x02) != 0)
+                return 0;
             btReport.Slice(2, 63).CopyTo(usbOut.Slice(1, 63));
         }
         else if (btReport.Length >= 64 && btReport[0] == 0x01)

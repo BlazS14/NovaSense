@@ -339,13 +339,13 @@ public sealed class ShortcutsAndPowerEngine
                 _psUsedInChord = true;
             }
 
-            if (psUp && (!_prevPsUp || nowTicks - _lastVolumeRepeatTicks >= 160))
+            if (psUp && ((!_prevPsUp && TryAcquireOsShortcutSlot(nowTicks)) || (_prevPsUp && nowTicks - _lastVolumeRepeatTicks >= 160)))
             {
                 _lastVolumeRepeatTicks = nowTicks;
                 _actions.VolumeUp();
                 if (!_prevPsUp) ShortcutTriggered?.Invoke("Volume Up");
             }
-            if (psDown && (!_prevPsDown || nowTicks - _lastVolumeRepeatTicks >= 160))
+            if (psDown && ((!_prevPsDown && TryAcquireOsShortcutSlot(nowTicks)) || (_prevPsDown && nowTicks - _lastVolumeRepeatTicks >= 160)))
             {
                 _lastVolumeRepeatTicks = nowTicks;
                 _actions.VolumeDown();
