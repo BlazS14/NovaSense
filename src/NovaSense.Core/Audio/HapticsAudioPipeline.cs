@@ -33,9 +33,13 @@ public sealed class HapticsAudioPipeline
 
     private readonly IOpusEncoder? _encoder;
     private long _lastAudioTicks;
+    private long _lastPushTicks;
     private long _lastSpeakerTicks;
+    private long _testPulseStartTicks;
+    private long _testPulseUntilTicks;
     private double _rumblePhaseL;
     private double _rumblePhaseR;
+    private double _testPhase;
 
     private volatile int _rumbleHeavy;
     private volatile int _rumbleLight;
@@ -46,11 +50,20 @@ public sealed class HapticsAudioPipeline
     private volatile float _spkPeakL;
     private volatile float _spkPeakR;
 
-    public float HapticsPeakLeft => IsAudioActive ? _hapPeakL : 0f;
-    public float HapticsPeakRight => IsAudioActive ? _hapPeakR : 0f;
+    public float HapticsPeakLeft => IsAudioActive || IsTestPulseActive ? _hapPeakL : 0f;
+    public float HapticsPeakRight => IsAudioActive || IsTestPulseActive ? _hapPeakR : 0f;
     public float SpeakerPeakLeft => IsSpeakerActive ? _spkPeakL : 0f;
     public float SpeakerPeakRight => IsSpeakerActive ? _spkPeakR : 0f;
     public float CombinedEnergy => Math.Clamp(Math.Max((HapticsPeakLeft + HapticsPeakRight) * 0.5f, (SpeakerPeakLeft + SpeakerPeakRight) * 0.5f), 0f, 1f);
+
+    public bool IsTestPulseActive => Environment.TickCount64 < Interlocked.Read(ref _testPulseUntilTicks);
+
+    public void TriggerTestPulse(int durationMs = 450)
+    {
+        long now = Environment.TickCount64;
+        Interlocked.Exchange(ref _testPulseStartTicks, now);
+        Interlocked.Exchange(ref _testPulseUntilTicks, now + Math.Clamp(durationMs, 100, 2000));
+    }
 
     public HapticsAudioPipeline()
     {
@@ -118,8 +131,8 @@ public sealed class HapticsAudioPipeline
                 PushSample(_hapRing, ref _hapWrite, ref _hapRead, ref _hapCount, hapL, hapR);
             }
 
-            // Cap backlog to ~64 ms so wireless haptics stay snappy.
-            const int maxBacklog = 3072;
+            // Cap backlog to ~80 ms (~3.75 two-block packets) so OS jitter never drops impacts while staying snappy.
+            const int maxBacklog = 3840;
             while (_hapCount > maxBacklog)
             {
                 _hapRead = (_hapRead + 1) % RingCapacityFrames;
@@ -138,6 +151,7 @@ public sealed class HapticsAudioPipeline
         _hapPeakR = MathF.Min(1f, maxHapR / 26000f) * 0.45f + _hapPeakR * 0.55f;
 
         long now = Environment.TickCount64;
+        Interlocked.Exchange(ref _lastPushTicks, now);
         if (anyHap || anySpk)
             Interlocked.Exchange(ref _lastAudioTicks, now);
         if (anySpk)
@@ -161,17 +175,20 @@ public sealed class HapticsAudioPipeline
         Span<sbyte> haptics128,
         Span<byte> opus1,
         Span<byte> opus2,
-        out bool hasSpeaker)
+        out bool hasSpeaker,
+        float hapticsGain = 1.65f)
     {
         hasSpeaker = false;
         haptics128[..HapticsSamplesBytes].Clear();
 
+        long now = Environment.TickCount64;
         int heavy = _rumbleHeavy;
         int light = _rumbleLight;
         bool needSynth = enableRumbleSynth && (heavy > 0 || light > 0);
+        bool testActive = now < Interlocked.Read(ref _testPulseUntilTicks);
         bool active = IsAudioActive;
 
-        if (!active && !needSynth)
+        if (!active && !needSynth && !testActive)
             return false;
 
         // Read 1024 stereo frames for haptics and speaker.
@@ -185,6 +202,19 @@ public sealed class HapticsAudioPipeline
 
         lock (_lock)
         {
+            // When streaming real USB audio (and not generating synth/test pulses), wait until a full
+            // 1024-frame (21.33 ms) block has buffered instead of draining half a block and padding silence!
+            // If the game paused sending audio for > 28 ms, flush any remaining tail frames cleanly.
+            if (active && !needSynth && !testActive)
+            {
+                bool tailFlush = (now - Interlocked.Read(ref _lastPushTicks)) >= 28;
+                if (_hapCount < FramesPerTwoBlock && _spkCount < FramesPerTwoBlock)
+                {
+                    if (!tailFlush || (_hapCount == 0 && _spkCount == 0))
+                        return false;
+                }
+            }
+
             while (hapGot < FramesPerTwoBlock && _hapCount > 0)
             {
                 int idx = _hapRead * 2;
@@ -205,32 +235,67 @@ public sealed class HapticsAudioPipeline
             }
         }
 
-        // Downsample 1024 stereo 48 kHz frames -> 64 stereo 3 kHz signed bytes (16:1 boxcar avg).
-        double ampL = needSynth ? (heavy / 255.0) * 0.45 : 0.0;
-        double ampR = needSynth ? (light / 255.0) * 0.45 : 0.0;
-        const double stepL = 2.0 * Math.PI * 60.0 / 3000.0;
-        const double stepR = 2.0 * Math.PI * 160.0 / 3000.0;
+        float gain = Math.Clamp(hapticsGain, 0.25f, 3.0f);
+        float synthScale = Math.Clamp(gain, 0.5f, 1.8f);
+
+        // Downsample 1024 stereo 48 kHz frames -> 64 stereo 3 kHz signed bytes (16:1 transient-preserving):
+        // Blends 70% boxcar average with 30% signed peak per 16-sample window so sharp gunshots, footsteps,
+        // and road textures retain crisp punch instead of being softened by pure boxcar low-pass droop.
+        double ampL = needSynth ? (heavy / 255.0) * 0.82 * synthScale : 0.0;
+        double ampR = needSynth ? (light / 255.0) * 0.82 * synthScale : 0.0;
+        const double stepL = 2.0 * Math.PI * 58.0 / 3000.0;
+        const double stepR = 2.0 * Math.PI * 155.0 / 3000.0;
+
+        long testStart = Interlocked.Read(ref _testPulseStartTicks);
+        long testEnd = Interlocked.Read(ref _testPulseUntilTicks);
+        double testProgress = testActive && testEnd > testStart
+            ? Math.Clamp((double)(now - testStart) / (testEnd - testStart), 0.0, 1.0)
+            : 0.0;
 
         for (int i = 0; i < 64; i++)
         {
             int sumL = 0;
             int sumR = 0;
+            int peakL = 0;
+            int peakR = 0;
             int baseFrame = i * 16;
             for (int j = 0; j < 16; j++)
             {
-                sumL += hapBlock[(baseFrame + j) * 2];
-                sumR += hapBlock[(baseFrame + j) * 2 + 1];
+                int sL = hapBlock[(baseFrame + j) * 2];
+                int sR = hapBlock[(baseFrame + j) * 2 + 1];
+                sumL += sL;
+                sumR += sR;
+                if (Math.Abs(sL) > Math.Abs(peakL)) peakL = sL;
+                if (Math.Abs(sR) > Math.Abs(peakR)) peakR = sR;
             }
 
-            float fL = (sumL / (16.0f * 32768.0f)) * 1.15f;
-            float fR = (sumR / (16.0f * 32768.0f)) * 1.15f;
+            float avgL = sumL / (16.0f * 32768.0f);
+            float avgR = sumR / (16.0f * 32768.0f);
+            float fL = (avgL * 0.70f + (peakL / 32768.0f) * 0.30f) * gain;
+            float fR = (avgR * 0.70f + (peakR / 32768.0f) * 0.30f) * gain;
 
             if (needSynth)
             {
-                fL += (float)(Math.Sin(_rumblePhaseL) * ampL);
+                // Dual-harmonic heavy punch (58 Hz + 116 Hz) on Left, crisp 155 Hz buzz on Right
+                double waveL = Math.Sin(_rumblePhaseL) * 0.78 + Math.Sin(_rumblePhaseL * 2.0) * 0.22;
+                fL += (float)(waveL * ampL);
                 fR += (float)(Math.Sin(_rumblePhaseR) * ampR);
                 _rumblePhaseL = (_rumblePhaseL + stepL) % (2.0 * Math.PI);
                 _rumblePhaseR = (_rumblePhaseR + stepR) % (2.0 * Math.PI);
+            }
+
+            if (testActive)
+            {
+                // Punchy Left -> Right -> Both LRA test sweep scaled by user's HapticsGain
+                double env = Math.Sin(testProgress * Math.PI);
+                double freqHz = 125.0 - testProgress * 65.0; // 125 Hz -> 60 Hz visceral sweep
+                _testPhase = (_testPhase + 2.0 * Math.PI * freqHz / 3000.0) % (2.0 * Math.PI);
+                float pulse = (float)(Math.Sin(_testPhase) * env * 0.62 * gain);
+                if (testProgress < 0.35) fL += pulse;
+                else if (testProgress < 0.70) fR += pulse;
+                else { fL += pulse; fR += pulse; }
+                _hapPeakL = MathF.Min(1f, MathF.Abs(fL));
+                _hapPeakR = MathF.Min(1f, MathF.Abs(fR));
             }
 
             haptics128[i * 2] = FloatToSByte(fL);
@@ -289,11 +354,25 @@ public sealed class HapticsAudioPipeline
         }
     }
 
-    private static sbyte FloatToSByte(float sample)
+    /// <summary>
+    /// Linear-core soft-knee limiter: 100% transparent up to ±0.85 so normal and strong haptic
+    /// impacts deliver full voice-coil energy (no global tanh attenuation), then smoothly saturates
+    /// peaks above 0.85 up to ±127 without digital wraparound.
+    /// </summary>
+    public static sbyte FloatToSByte(float sample)
     {
-        // Gentle tanh soft-clip prevents harsh digital wrapping on heavy dual haptics + rumble.
-        float clipped = MathF.Tanh(sample);
-        int q = (int)MathF.Round(clipped * 127.0f);
+        float abs = MathF.Abs(sample);
+        float limited;
+        if (abs <= 0.85f)
+        {
+            limited = sample;
+        }
+        else
+        {
+            float sign = sample < 0f ? -1f : 1f;
+            limited = sign * (0.85f + 0.15f * MathF.Tanh((abs - 0.85f) / 0.15f));
+        }
+        int q = (int)MathF.Round(limited * 127.0f);
         return (sbyte)Math.Clamp(q, -127, 127);
     }
 }

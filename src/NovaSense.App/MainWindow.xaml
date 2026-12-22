@@ -307,7 +307,20 @@
 
                                     <TextBlock Text="Controller Speaker Opus Stream (48 kHz)" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
                                     <ProgressBar x:Name="OverviewSpkL" Minimum="0" Maximum="100" Value="0" Height="7" Foreground="{StaticResource GreenBrush}" Margin="0,0,0,5" />
-                                    <ProgressBar x:Name="OverviewSpkR" Minimum="0" Maximum="100" Value="0" Height="7" Foreground="{StaticResource GreenBrush}" Margin="0,0,0,14" />
+                                    <ProgressBar x:Name="OverviewSpkR" Minimum="0" Maximum="100" Value="0" Height="7" Foreground="{StaticResource GreenBrush}" Margin="0,0,0,12" />
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="44" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Haptics Boost" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <Slider Grid.Column="1" x:Name="HapticsGainSlider" Minimum="0.50" Maximum="2.50" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="1.65" ValueChanged="OnHapticsGainChanged" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" x:Name="HapticsGainVal" Text="165%" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <Button Grid.Column="3" Content="Test" Click="OnTestHapticsClick" Padding="10,4" ToolTip="Send a crisp Left → Right → Both HD haptics pulse to test strength" />
+                                    </Grid>
 
                                     <Grid>
                                         <TextBlock x:Name="OverviewMicBadge" Text="Mic: Active" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />

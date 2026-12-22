@@ -38,7 +38,9 @@ public static class DualSenseBtPackets
 
         // Common DualSense state payload starts at pkt[4]:
         pkt[4 + 0] = 0x00;          // valid_flag0
-        pkt[4 + 1] = 0x14;          // valid_flag1: 0x04 (lightbar RGB) | 0x10 (player LEDs)
+        pkt[4 + 1] = 0x56;          // valid_flag1: 0x02 (power save) | 0x04 (lightbar RGB) | 0x10 (player LEDs) | 0x40 (full motor power)
+        pkt[4 + 9] = 0x00;          // power_save_control: unmute haptics & audio
+        pkt[4 + 36] = 0x00;         // reduce_motor_power: 0 dB (100% full actuator & trigger force)
         pkt[4 + 38] = 0x02;         // valid_flag2: LIGHTBAR_SETUP_CONTROL_ENABLE
         pkt[4 + 41] = 0x02;         // lightbar_setup: fade out default BT blue / unlock host RGB
         pkt[4 + 42] = 0x00;         // led_brightness: high
@@ -83,9 +85,18 @@ public static class DualSenseBtPackets
         usbPayload47[..copyLen].CopyTo(pkt.AsSpan(3));
 
         // Ensure payload offsets match DualSense state struct starting at pkt[3]:
+        if (hapticsStreaming || unlockLightbarSetup)
+        {
+            // Explicitly ensure DualSense Bluetooth firmware keeps full 100% actuator power (0 dB attenuation)
+            // and never leaves haptics/audio muted in power_save_control!
+            pkt[3 + 1] |= 0x42; // valid_flag1: POWER_SAVE_CONTROL_ENABLE (0x02) | VIBRATION_ATTENUATION_ENABLE (0x40)
+            pkt[3 + 9] &= unchecked((byte)~0x8C); // Clear HAPTICS(0x04) | AUDIO(0x08) | HAPTICS_MUTE(0x80)
+            pkt[3 + 36] = 0x00; // reduce_motor_power: 0 = full 100% rumble/haptics & trigger strength
+        }
+
         if (hapticsStreaming)
         {
-            // Clear compatible vibration / rumble emulation flags so haptics + speaker stay unmuted.
+            // Clear compatible vibration / rumble emulation flags so voice-coil haptics + speaker stay unmuted.
             pkt[3 + 0] &= unchecked((byte)~0x03);
             pkt[3 + 38] &= unchecked((byte)~0x04);
             pkt[3 + 2] = 0; // light motor
@@ -96,9 +107,11 @@ public static class DualSenseBtPackets
         {
             // Keep speaker volume maxed & route output cleanly (0x38 = internal speaker, 0x00 = headset jack).
             pkt[3 + 0] |= 0xA0; // valid speaker vol + audio control flags
+            pkt[3 + 1] |= 0x80; // valid_flag1: AUDIO_CONTROL2_ENABLE (speaker preamp gain)
             pkt[3 + 5] = 0x64;  // speaker volume = 100
             byte route = headphonesPlugged ? (byte)0x00 : (byte)0x38;
             pkt[3 + 7] = (byte)((pkt[3 + 7] & ~0x38) | route);
+            pkt[3 + 37] = (byte)((pkt[3 + 37] & ~0x07) | 0x02); // +6 dB speaker preamp gain
         }
 
         if (muteLedMode.HasValue)

@@ -146,6 +146,8 @@ public sealed class ProtocolTests
         Assert.Equal(0x00, pkt[3 + 38] & 0x04);
         Assert.Equal(0, pkt[3 + 2]);
         Assert.Equal(0, pkt[3 + 3]);
+        Assert.Equal(0x42, pkt[3 + 1] & 0x42); // Power save & vibration attenuation unlocked
+        Assert.Equal(0x00, pkt[3 + 36]);       // reduce_motor_power = 0 (100% full actuator strength)
         Assert.Equal(0x14, pkt[3 + 1] & 0x1C); // 0x04 RGB + 0x10 Player LEDs set, 0x08 reset cleared
         Assert.Equal(0x00, pkt[3 + 42]);       // LED brightness high
         Assert.Equal(0x07, pkt[3 + 43]);       // Player LEDs (bit 0x20 = 0 enables smooth hardware fade)
@@ -161,7 +163,7 @@ public sealed class ProtocolTests
         Assert.Equal((byte)(5 << 4), unlock[1]);
         Assert.Equal(0x90, unlock[2]);
         Assert.Equal(0x3F, unlock[3]);
-        Assert.Equal(0x14, unlock[5]);
+        Assert.Equal(0x56, unlock[5]); // 0x14 lights + 0x42 full actuator power unlock
         Assert.Equal(0x02, unlock[42]);
         Assert.Equal(0x02, unlock[45]);
         Assert.Equal(0x07, unlock[47]);
@@ -306,5 +308,27 @@ public sealed class ProtocolTests
         Assert.False(hh.PreserveCloaksOnDispose);
         hh.PreserveCloaksOnDispose = true;
         Assert.True(hh.PreserveCloaksOnDispose);
+
+        // ExtractIsoOutPayload strips wMaxPacketSize=392 padding gaps when packet lengths are 384 bytes
+        var rawIso = new byte[784]; // 2 x 392 stride
+        rawIso[0] = 0x11; rawIso[383] = 0x22;
+        rawIso[392] = 0x33; rawIso[392 + 383] = 0x44;
+        var descs = new byte[32];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(descs.AsSpan(0, 4), 0);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(descs.AsSpan(4, 4), 384);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(descs.AsSpan(16, 4), 392);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(descs.AsSpan(20, 4), 384);
+        var packed = NovaSense.Core.UsbIp.UsbIpServer.ExtractIsoOutPayload(rawIso, descs);
+        Assert.Equal(768, packed.Length);
+        Assert.Equal(0x11, packed[0]);
+        Assert.Equal(0x22, packed[383]);
+        Assert.Equal(0x33, packed[384]);
+        Assert.Equal(0x44, packed[767]);
+
+        // Linear-core soft-knee limiter preserves full amplitude up to 0.85 and reaches +-127 on peaks
+        Assert.Equal((sbyte)102, HapticsAudioPipeline.FloatToSByte(0.80f));
+        Assert.Equal((sbyte)-102, HapticsAudioPipeline.FloatToSByte(-0.80f));
+        Assert.True(HapticsAudioPipeline.FloatToSByte(1.65f) >= 126);
+        Assert.True(HapticsAudioPipeline.FloatToSByte(-1.65f) <= -126);
     }
 }

@@ -123,6 +123,8 @@ public partial class MainWindow : Window
             QuickGyroCheck.IsChecked = s.GyroMouseEnabled;
             QuickMicSyncCheck.IsChecked = s.SyncWindowsMicMute;
             QuickAudioHapticsCheck.IsChecked = s.EnableAudioHaptics;
+            HapticsGainSlider.Value = s.HapticsGain;
+            HapticsGainVal.Text = $"{(int)Math.Round(s.HapticsGain * 100)}%";
             bool autoStart = StartupRegistry.IsEnabled();
             QuickAutoStartCheck.IsChecked = autoStart;
 
@@ -611,6 +613,21 @@ public partial class MainWindow : Window
     }
 
     // ==================== EVENT HANDLERS ====================
+
+    private void OnHapticsGainChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (HapticsGainVal != null)
+            HapticsGainVal.Text = $"{(int)Math.Round(HapticsGainSlider.Value * 100)}%";
+        if (_loading) return;
+        _bridge.Settings.HapticsGain = Math.Round(HapticsGainSlider.Value, 2);
+        _bridge.Settings.Save();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnTestHapticsClick(object sender, RoutedEventArgs e)
+    {
+        _bridge.TriggerHapticsTestPulse();
+    }
 
     private void OnQuickToggleChanged(object sender, RoutedEventArgs e)
     {

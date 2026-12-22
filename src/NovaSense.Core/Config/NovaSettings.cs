@@ -168,6 +168,7 @@ public sealed class NovaSettings
     public bool Realtime1000Hz { get; set; } = false;
     public bool EnableHidHide { get; set; } = true;
     public bool EnableAudioHaptics { get; set; } = true;
+    public double HapticsGain { get; set; } = 1.65; // 0.50..2.50 (50%..250% wireless HD haptics intensity)
     public bool EnableRumbleSynth { get; set; } = true;
     public bool LowBatteryAlert { get; set; } = true;
     public int LowBatteryThresholdPercent { get; set; } = 20;
@@ -319,6 +320,7 @@ public sealed class NovaSettings
     {
         TcpPort = Math.Clamp(TcpPort, 1024, 65000);
         MaxControllers = Math.Clamp(MaxControllers, 1, 5);
+        HapticsGain = Math.Clamp(HapticsGain, 0.50, 2.50);
         LightbarBrightness = Math.Clamp(LightbarBrightness, 0, 100);
         BreathingSpeedHz = Math.Clamp(BreathingSpeedHz, 0.2, 2.0);
         RainbowSpeedHz = Math.Clamp(RainbowSpeedHz, 0.05, 1.0);

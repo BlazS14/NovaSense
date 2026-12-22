@@ -181,6 +181,12 @@ public sealed class NovaBridgeController : IDisposable
         slot?.TriggerTestPulse();
     }
 
+    public void TriggerHapticsTestPulse(int? slotIndex = null)
+    {
+        var slot = GetSlotOrFirst(slotIndex ?? _selectedSlotIndex);
+        slot?.TriggerHapticsTestPulse();
+    }
+
     public bool PowerOffSlot(int? slotIndex = null)
     {
         var slot = GetSlotOrFirst(slotIndex ?? _selectedSlotIndex);
@@ -580,6 +586,8 @@ public sealed class NovaBridgeController : IDisposable
         private long _initialBatteryTicks;
         private bool _lowBatteryWarned;
         private bool _loggedFirstGameReport;
+        private bool _loggedFirstIsoAudio;
+        private bool _loggedFirstLegacyRumble;
         private bool _wasNovaSenseForeground;
         private UsbIpServer? _usbServer;
 
@@ -653,6 +661,12 @@ public sealed class NovaBridgeController : IDisposable
             _stateDirty = true;
         }
 
+        public void TriggerHapticsTestPulse()
+        {
+            _audio.TriggerTestPulse(480);
+            _stateDirty = true;
+        }
+
         public bool RequestPowerOff(string reason)
         {
             NovaLog.Info($"[P{SlotIndex + 1}] Powering off controller ({reason})…");
@@ -694,7 +708,16 @@ public sealed class NovaBridgeController : IDisposable
                         f0 = _lastGameUsbPayload47[0];
                         f1 = _lastGameUsbPayload47[1];
                         if ((f0 & 0x03) != 0)
-                            _audio.SetLegacyRumble(_lastGameUsbPayload47[3], _lastGameUsbPayload47[2]);
+                        {
+                            byte heavy = _lastGameUsbPayload47[3];
+                            byte light = _lastGameUsbPayload47[2];
+                            _audio.SetLegacyRumble(heavy, light);
+                            if (!_loggedFirstLegacyRumble && (heavy > 0 || light > 0))
+                            {
+                                _loggedFirstLegacyRumble = true;
+                                NovaLog.Info($"[P{SlotIndex + 1}] Received first legacy USB rumble (heavy={heavy}, light={light}, flags0=0x{f0:X2}, flags2=0x{_lastGameUsbPayload47[38]:X2}).");
+                            }
+                        }
                         _lightbar.ObserveGameOutputReport(_lastGameUsbPayload47);
                         _triggers.ObserveGameOutputReport(_lastGameUsbPayload47, SlotIndex);
                         if (!_loggedFirstGameReport)
@@ -711,7 +734,14 @@ public sealed class NovaBridgeController : IDisposable
             _usbServer.IsoAudioOutReceived += pcm =>
             {
                 if (_owner._settings.EnableAudioHaptics)
+                {
                     _audio.PushInterleaved4ChPcm(pcm);
+                    if (!_loggedFirstIsoAudio && _audio.IsAudioActive)
+                    {
+                        _loggedFirstIsoAudio = true;
+                        NovaLog.Info($"[P{SlotIndex + 1}] First USB 4ch HD haptics/speaker stream active ({pcm.Length}B/URB, hapPeak={_audio.HapticsPeakLeft:0.00}/{_audio.HapticsPeakRight:0.00}, spkPeak={_audio.SpeakerPeakLeft:0.00}/{_audio.SpeakerPeakRight:0.00}).");
+                    }
+                }
             };
 
             using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -815,7 +845,7 @@ public sealed class NovaBridgeController : IDisposable
                     var (allowHd, allowSpk, preferCompact33) = ResolveAudioMode(eff.MultiPadAudioPolicy, SlotIndex, padCount);
 
                     bool hdEnabled = eff.EnableAudioHaptics && allowHd;
-                    bool hapticsStreaming = hdEnabled && _audio.IsAudioActive;
+                    bool hapticsStreaming = hdEnabled && (_audio.IsAudioActive || _audio.IsTestPulseActive);
                     bool speakerActive = hdEnabled && allowSpk && _audio.IsSpeakerActive;
                     bool useCompact33 = preferCompact33 && !speakerActive;
                     _usingCompact33 = useCompact33;
@@ -888,7 +918,7 @@ public sealed class NovaBridgeController : IDisposable
                     }
 
                     if (hdEnabled &&
-                        _audio.TryDequeueTwoBlockPacket(eff.EnableRumbleSynth, haptics128, opus1, opus2, out bool hasOpus))
+                        _audio.TryDequeueTwoBlockPacket(eff.EnableRumbleSynth, haptics128, opus1, opus2, out bool hasOpus, (float)eff.HapticsGain))
                     {
                         var snapState = Volatile.Read(ref _latestState);
                         bool sendSpeaker = allowSpk && hasOpus;
@@ -1043,7 +1073,7 @@ public sealed class NovaBridgeController : IDisposable
                 EstimatedTimeRemaining = eta,
                 HeadphonesPlugged = st.HeadphonesPlugged,
                 PollingRateHz = _pollingHz,
-                IsHapticsStreaming = _owner._settings.EnableAudioHaptics && _audio.IsAudioActive,
+                IsHapticsStreaming = _owner._settings.EnableAudioHaptics && (_audio.IsAudioActive || _audio.IsTestPulseActive),
                 IsSpeakerStreaming = _owner._settings.EnableAudioHaptics && _audio.IsSpeakerActive,
                 UsingCompact33Mode = _usingCompact33,
                 IsMicMuted = _shortcuts.IsMicMuted,

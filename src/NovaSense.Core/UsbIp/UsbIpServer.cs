@@ -44,7 +44,7 @@ public sealed class UsbIpServer : IDisposable
     private readonly object _sendLock = new();
     private readonly ConcurrentQueue<(uint Seqnum, uint Length)> _pendingInUrbs = new();
 
-    private long _lastIsoOutDoneTicks;
+    private long _nextIsoOutTicks;
     private long _lastIsoInDoneTicks;
     private volatile bool _everImported;
 
@@ -266,7 +266,11 @@ public sealed class UsbIpServer : IDisposable
                         // Isochronous OUT (4ch 48 kHz speaker + haptics)
                         if (outPayload != null && outPayload.Length > 0)
                         {
-                            try { IsoAudioOutReceived?.Invoke(outPayload); } catch { }
+                            var packed = ExtractIsoOutPayload(outPayload, isoDescs);
+                            if (packed.Length > 0)
+                            {
+                                try { IsoAudioOutReceived?.Invoke(packed); } catch { }
+                            }
                         }
                         CompleteIsoOut(seqnum, (int)transferLen, isoDescs);
                     }
@@ -413,19 +417,74 @@ public sealed class UsbIpServer : IDisposable
         SendRetSubmit(seqnum, 0, len, slice, null);
     }
 
+    /// <summary>
+    /// Extracts tightly packed PCM bytes from a USB/IP ISO OUT transfer using each descriptor's
+    /// exact offset and length (strips any wMaxPacketSize stride padding gaps such as 392B vs 384B).
+    /// </summary>
+    public static byte[] ExtractIsoOutPayload(byte[] rawPayload, byte[] isoDescs)
+    {
+        int packets = isoDescs.Length / 16;
+        if (packets <= 0 || rawPayload.Length == 0)
+            return [];
+
+        int totalLen = 0;
+        bool tightlyPacked = true;
+        for (int i = 0; i < packets; i++)
+        {
+            int o = i * 16;
+            int offset = (int)BinaryPrimitives.ReadUInt32BigEndian(isoDescs.AsSpan(o, 4));
+            int len = (int)BinaryPrimitives.ReadUInt32BigEndian(isoDescs.AsSpan(o + 4, 4));
+            if (len <= 0 || offset < 0 || offset >= rawPayload.Length)
+                continue;
+            int clamped = Math.Min(len, rawPayload.Length - offset);
+            if (offset != totalLen)
+                tightlyPacked = false;
+            totalLen += clamped;
+        }
+
+        if (totalLen <= 0)
+            return [];
+        if (tightlyPacked && totalLen == rawPayload.Length)
+            return rawPayload;
+
+        var packed = new byte[totalLen];
+        int dst = 0;
+        for (int i = 0; i < packets; i++)
+        {
+            int o = i * 16;
+            int offset = (int)BinaryPrimitives.ReadUInt32BigEndian(isoDescs.AsSpan(o, 4));
+            int len = (int)BinaryPrimitives.ReadUInt32BigEndian(isoDescs.AsSpan(o + 4, 4));
+            if (len <= 0 || offset < 0 || offset >= rawPayload.Length)
+                continue;
+            int clamped = Math.Min(len, rawPayload.Length - offset);
+            Buffer.BlockCopy(rawPayload, offset, packed, dst, clamped);
+            dst += clamped;
+        }
+        return packed;
+    }
+
     private void CompleteIsoOut(uint seqnum, int transferLen, byte[] isoDescs)
     {
         int packets = isoDescs.Length / 16;
-        // Pace ACK softly (~2.5 ms floor per ISO OUT URB) so usbaudio.sys keeps real-time cadence.
+        // Pace ISO OUT completions on a real-time 1 kHz USB High-Speed frame clock (1.0 ms per ISO packet)
+        // so Windows usbaudio.sys streams at true 48 kHz instead of bursting 4x faster and overflowing the ring!
         long now = Stopwatch.GetTimestamp();
-        long minTicks = (long)(Stopwatch.Frequency * 0.0025);
-        long prev = Interlocked.Read(ref _lastIsoOutDoneTicks);
-        if (prev != 0 && (now - prev) < minTicks)
+        long frameTicks = (long)(Stopwatch.Frequency * (Math.Max(1, packets) * 0.001));
+        long maxLagTicks = (long)(Stopwatch.Frequency * 0.025);
+        long next = Interlocked.Read(ref _nextIsoOutTicks);
+        if (next == 0 || (now - next) > maxLagTicks)
+            next = now + frameTicks;
+        else
+            next += frameTicks;
+        Interlocked.Exchange(ref _nextIsoOutTicks, next);
+
+        long remaining = next - now;
+        if (remaining > 0)
         {
-            int waitMs = Math.Max(1, (int)((minTicks - (now - prev)) * 1000 / Stopwatch.Frequency));
-            Thread.Sleep(waitMs);
+            int waitMs = (int)(remaining * 1000 / Stopwatch.Frequency);
+            if (waitMs >= 1)
+                Thread.Sleep(waitMs);
         }
-        Interlocked.Exchange(ref _lastIsoOutDoneTicks, Stopwatch.GetTimestamp());
 
         var replyIso = new byte[isoDescs.Length];
         for (int i = 0; i < packets; i++)
