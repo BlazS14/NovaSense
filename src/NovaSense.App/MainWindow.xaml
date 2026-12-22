@@ -203,14 +203,17 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,14,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Another App Holds a Direct Handle to the Raw Bluetooth Pad"
+                                    <TextBlock x:Name="HandleConflictTitleText"
+                                               Text="Another App Holds a Direct Handle to the Raw Bluetooth Pad"
                                                FontSize="13.5" FontWeight="SemiBold"
                                                Foreground="#FCD34D" />
-                                    <TextBlock Text="A running game opened the raw Bluetooth DualSense before HidHide cloaked it, which can cause 5-LEDs/lightbar to flicker. Click Power Off Pad once and press PS to reconnect cleanly (no need to close your game)."
+                                    <TextBlock x:Name="HandleConflictDescText"
+                                               Text="A running game opened the raw Bluetooth DualSense before HidHide cloaked it, which can cause 5-LEDs/lightbar to flicker. Click Power Off Pad once and press PS to reconnect cleanly (no need to close your game)."
                                                FontSize="12" Foreground="#E5D5B5"
                                                TextWrapping="Wrap" Margin="0,2,0,0" />
                                 </StackPanel>
                                 <Button Grid.Column="1"
+                                        x:Name="HandleConflictActionBtn"
                                         Style="{StaticResource PrimaryButton}"
                                         Content="Power Off Pad to Fix"
                                         Click="OnPowerOffPadClick"

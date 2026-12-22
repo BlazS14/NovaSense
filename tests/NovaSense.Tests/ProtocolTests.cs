@@ -92,13 +92,20 @@ public sealed class ProtocolTests
         Assert.False(fault.IsCharging);
         Assert.True(fault.IsChargeFault);
 
-        bt[p + 52] = 0x28; // Battery-care charge hold at level 8 -> stays 85% PLUGGED IN (not fake 100%)
+        bt[p + 52] = 0x27; // Low-level charge hold (status=0x2, level=7) -> stays 75% PLUGGED IN (not fake 100%)
         Assert.True(DualSenseInputState.TryParse(bt, out var hold));
-        Assert.Equal(85, hold.BatteryPercent);
+        Assert.Equal(75, hold.BatteryPercent);
         Assert.False(hold.IsBatteryFull);
         Assert.True(hold.IsPluggedInHold);
 
-        bt[p + 52] = 0x2A; // True 100% Full (status=0x2, level=10)
+        bt[p + 52] = 0x28; // Hardware Full at max bucket 8 (status=0x2, level=8) -> 100% Full (matches Linux/SDL)
+        Assert.True(DualSenseInputState.TryParse(bt, out var full8));
+        Assert.Equal(100, full8.BatteryPercent);
+        Assert.True(full8.IsBatteryFull);
+        Assert.False(full8.IsPluggedInHold);
+        Assert.False(full8.IsCharging);
+
+        bt[p + 52] = 0x2A; // Full at bucket 10 (status=0x2, level=10)
         Assert.True(DualSenseInputState.TryParse(bt, out var full));
         Assert.Equal(100, full.BatteryPercent);
         Assert.True(full.IsBatteryFull);

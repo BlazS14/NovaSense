@@ -95,6 +95,7 @@ public sealed record BridgeStatusSnapshot
     public double GyroOutputStickX { get; init; }
     public double GyroOutputStickY { get; init; }
     public bool HasExternalWriterConflict { get; init; }
+    public bool HasDuplicateUsbWriterConflict { get; init; }
     public DualSenseInputState? LiveInput { get; init; }
     public IReadOnlyList<ControllerSlotSnapshot> Slots { get; init; } = [];
 }
@@ -120,11 +121,13 @@ public sealed class NovaBridgeController : IDisposable
     private readonly Dictionary<string, ulong> _cloakedDuplicateUsb = new(StringComparer.OrdinalIgnoreCase);
     private readonly ActivePadSlot?[] _slots = new ActivePadSlot?[MaxSupportedSlots];
     private readonly object _slotsLock = new();
+    private readonly SemaphoreSlim _deviceChangeSignal = new(0, 1);
 
     private CancellationTokenSource? _cts;
     private Task? _discoveryLoop;
     private Task? _uiLoop;
     private volatile int _selectedSlotIndex;
+    private volatile bool _hasDuplicateUsbWriterConflict;
 
     public NovaSettings Settings => _settings;
     public BridgeStatusSnapshot CurrentStatus { get; private set; } = new();
@@ -164,6 +167,20 @@ public sealed class NovaBridgeController : IDisposable
             foreach (var slot in _slots)
                 slot?.MarkDirty();
         }
+    }
+
+    /// <summary>
+    /// Wakes the discovery/cloaking loop immediately (triggered by WM_DEVICECHANGE) so newly plugged
+    /// USB-C charging cables get cloaked in milliseconds instead of waiting for the next poll tick.
+    /// </summary>
+    public void NotifyDeviceTopologyChanged()
+    {
+        try
+        {
+            if (_deviceChangeSignal.CurrentCount == 0)
+                _deviceChangeSignal.Release();
+        }
+        catch { }
     }
 
     public void SelectSlot(int slotIndex)
@@ -285,7 +302,7 @@ public sealed class NovaBridgeController : IDisposable
                 // device or unrelated wired-only controllers!) so games don't fight over LEDs/inputs.
                 SyncDuplicateChargingUsbCloaking(allCandidates);
 
-                await Task.Delay(200, ct);
+                await _deviceChangeSignal.WaitAsync(200, ct);
             }
             catch (OperationCanceledException)
             {
@@ -319,6 +336,7 @@ public sealed class NovaBridgeController : IDisposable
 
         if (!_settings.EnableHidHide)
         {
+            _hasDuplicateUsbWriterConflict = false;
             foreach (var id in _cloakedDuplicateUsb.Keys.ToList())
             {
                 _hidHide.UncloakDevice(id);
@@ -328,15 +346,23 @@ public sealed class NovaBridgeController : IDisposable
         }
 
         if (activeMacs.Count == 0)
+        {
+            _hasDuplicateUsbWriterConflict = false;
             return; // Keep duplicate USB-C charging cables cloaked across brief BT power-cycles while NovaSense is running!
+        }
 
+        bool anyUsbWriterConflict = false;
         foreach (var c in allCandidates)
         {
             if (c.IsBluetooth || string.IsNullOrWhiteSpace(c.InstanceId))
                 continue;
 
             if (_cloakedDuplicateUsb.ContainsKey(c.InstanceId))
+            {
+                if (Win32Hid.HasExternalWriterHandle(c.DevicePath))
+                    anyUsbWriterConflict = true;
                 continue;
+            }
 
             if (!Win32Hid.TryReadDualSenseIdentity(c.DevicePath, out string usbSerial, out ulong hwMac))
                 continue;
@@ -351,9 +377,15 @@ public sealed class NovaBridgeController : IDisposable
                 if (_hidHide.CloakDevice(c.InstanceId, $"duplicate USB-C charging cable ({BluetoothPowerOff.FormatMac(hwMac)})"))
                 {
                     _cloakedDuplicateUsb[c.InstanceId] = hwMac;
+                    if (Win32Hid.HasExternalWriterHandle(c.DevicePath))
+                    {
+                        anyUsbWriterConflict = true;
+                        NovaLog.Warn($"Another running app grabbed the newly plugged USB-C charging cable ({c.InstanceId}) before HidHide cloaked it. Unplug and replug the USB-C cable once (it is now cloaked!) to stop LED flickering.");
+                    }
                 }
             }
         }
+        _hasDuplicateUsbWriterConflict = anyUsbWriterConflict;
     }
 
     private int FindFreeSlot(int maxPads)
@@ -498,6 +530,7 @@ public sealed class NovaBridgeController : IDisposable
             GyroOutputStickX = primarySnap?.GyroOutputStickX ?? 0.0,
             GyroOutputStickY = primarySnap?.GyroOutputStickY ?? 0.0,
             HasExternalWriterConflict = slotSnaps.Any(s => s.HasExternalWriterConflict),
+            HasDuplicateUsbWriterConflict = _hasDuplicateUsbWriterConflict,
             LiveInput = primarySnap?.LiveInput,
             Slots = slotSnaps
         };
@@ -537,6 +570,7 @@ public sealed class NovaBridgeController : IDisposable
         _hidHide.Dispose();
         Win32Hid.timeEndPeriod(1);
         _cts?.Dispose();
+        _deviceChangeSignal.Dispose();
     }
 
     private sealed class ActivePadSlot : IDisposable
@@ -891,7 +925,7 @@ public sealed class NovaBridgeController : IDisposable
 
                         bool playerLedsChanged = light.PlayerLedMask != _lastSentPlayerLedMask;
                         bool cableResyncDue = _cableResyncDeadlineTicks > 0 && now >= _cableResyncDeadlineTicks;
-                        bool steadyHeartbeat = (now - _lastPlayerLedHeartbeatTicks) >= 3000;
+                        bool steadyHeartbeat = (now - _lastPlayerLedHeartbeatTicks) >= 1500;
                         bool sendPlayerLeds = playerLedsChanged || cableResyncDue || steadyHeartbeat;
                         if (sendPlayerLeds)
                         {

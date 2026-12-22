@@ -340,6 +340,30 @@ public static class Win32Hid
     public sealed record HidDeviceCandidate(string DevicePath, string InstanceId, ushort VendorId, ushort ProductId, bool IsBluetooth);
 
     /// <summary>
+    /// Probes whether another process currently holds an open GENERIC_WRITE handle to the given HID device path
+    /// by attempting an exclusive-write open (FILE_SHARE_READ only). Returns true on ERROR_SHARING_VIOLATION (32).
+    /// </summary>
+    public static bool HasExternalWriterHandle(string devicePath)
+    {
+        if (string.IsNullOrWhiteSpace(devicePath))
+            return false;
+
+        using var handle = CreateFileW(
+            devicePath,
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ,
+            IntPtr.Zero,
+            OPEN_EXISTING,
+            0,
+            IntPtr.Zero);
+
+        if (!handle.IsInvalid)
+            return false;
+
+        return Marshal.GetLastWin32Error() == 32; // ERROR_SHARING_VIOLATION
+    }
+
+    /// <summary>
     /// Reads the USB serial string and Sony Feature Report 0x09 hardware Bluetooth MAC from a DualSense HID device.
     /// Used to distinguish NovaSense's virtual USB/IP device (which exposes its 12-hex MAC as USB serial)
     /// from a duplicate physical USB-C cable connection to the exact same Bluetooth controller.

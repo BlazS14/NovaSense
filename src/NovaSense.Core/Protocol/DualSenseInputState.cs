@@ -111,10 +111,11 @@ public sealed record DualSenseInputState
         int rawLevel = batByte & 0x0F;            // 0..10 capacity bucket
         int chargeStatus = (batByte >> 4) & 0x0F; // 4-bit enum: 0=discharging, 1=charging, 2=full/charge-hold, A/B=fault
         bool isCharging = chargeStatus == 0x1;
-        // Sony's PMIC sends status 0x2 with rawLevel 8 (0x28) when plugged in above ~80-85% (battery care hold).
-        // Only treat it as genuinely 100% Full when rawLevel reaches 10 (0x2A); otherwise report the real bucket %.
-        bool isFull = chargeStatus == 0x2 && rawLevel >= 10;
-        bool isPluggedInHold = chargeStatus == 0x2 && rawLevel < 10;
+        // Sony's PMIC signals status 0x2 (POWER_SUPPLY_STATUS_FULL in Linux hid-playstation & SDL) once charging
+        // finishes — on many DualSense revisions/cells the raw bucket tops out at 8 (0x28), never reaching 9/10.
+        // Treat status 0x2 at rawLevel >= 8 as genuine 100% Full, while lower levels (e.g. 0x27) stay PLUGGED IN.
+        bool isFull = chargeStatus == 0x2 && rawLevel >= 8;
+        bool isPluggedInHold = chargeStatus == 0x2 && rawLevel < 8;
         bool isChargeFault = chargeStatus is 0xA or 0xB;
         int percent = isFull || rawLevel >= 10
             ? 100

@@ -46,6 +46,10 @@ public partial class MainWindow : Window
         {
             var hwnd = new WindowInteropHelper(this).Handle;
             Win32Hid.EnableDarkTitleBar(hwnd);
+            if (HwndSource.FromHwnd(hwnd) is HwndSource src)
+            {
+                src.AddHook(WndProcHook);
+            }
         };
         ContentRendered += (_, _) => CheckAndPromptMissingDriversOnFirstShow();
 
@@ -75,6 +79,14 @@ public partial class MainWindow : Window
     }
 
     public void AllowClose() => _allowClose = true;
+
+    private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        // WM_DEVICECHANGE (0x0219): immediately wake NovaSense's cloaking loop on USB/BT plug-in (<5ms reaction)!
+        if (msg == 0x0219)
+            _bridge.NotifyDeviceTopologyChanged();
+        return IntPtr.Zero;
+    }
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
@@ -251,9 +263,26 @@ public partial class MainWindow : Window
         HeaderPowerOffBtn.IsEnabled = snap.IsConnected;
 
         // Overview Card
-        HandleConflictBanner.Visibility = snap.IsConnected && snap.HasExternalWriterConflict
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        if (snap.IsConnected && (snap.HasExternalWriterConflict || snap.HasDuplicateUsbWriterConflict))
+        {
+            HandleConflictBanner.Visibility = Visibility.Visible;
+            if (snap.HasExternalWriterConflict)
+            {
+                HandleConflictTitleText.Text = "Another App Holds a Direct Handle to the Raw Bluetooth Pad";
+                HandleConflictDescText.Text = "A running game opened the raw Bluetooth DualSense before HidHide cloaked it, which can cause 5-LEDs/lightbar to flicker. Click Power Off Pad once and press PS to reconnect cleanly (no need to close your game).";
+                HandleConflictActionBtn.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                HandleConflictTitleText.Text = "A Running Game Grabbed Your Newly Plugged USB-C Charging Cable";
+                HandleConflictDescText.Text = "This USB port is now cloaked in HidHide, but the game still holds its handle from plug-in. Unplug and replug the USB-C charging cable once to stop 5-LED flickering cleanly.";
+                HandleConflictActionBtn.Visibility = Visibility.Collapsed;
+            }
+        }
+        else
+        {
+            HandleConflictBanner.Visibility = Visibility.Collapsed;
+        }
         ControllerNameText.Text = snap.ControllerName;
         StateLabelText.Text = snap.StateLabel;
         BatteryPercentText.Text = snap.IsConnected ? $"{snap.BatteryPercent}%" : "--%";
