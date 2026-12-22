@@ -27,7 +27,7 @@ public sealed class HidHideService : IDisposable
     public string StatusText { get; private set; } = "Standby";
     public bool IsCloakingActive { get { lock (_lock) return _hiddenByUs.Count > 0; } }
 
-    public bool CloakDevice(string instanceId)
+    public bool CloakDevice(string instanceId, string reason = "raw Bluetooth DualSense")
     {
         if (string.IsNullOrWhiteSpace(instanceId))
         {
@@ -38,6 +38,9 @@ public sealed class HidHideService : IDisposable
         string upperId = instanceId.ToUpperInvariant();
         lock (_lock)
         {
+            if (_hiddenByUs.Contains(upperId))
+                return true;
+
             using var handle = OpenHidHide(out int err);
             if (handle == null || handle.IsInvalid)
             {
@@ -85,7 +88,7 @@ public sealed class HidHideService : IDisposable
 
                 _hiddenByUs.Add(upperId);
                 StatusText = $"Active ({_hiddenByUs.Count} cloaked)";
-                NovaLog.Info($"HidHide cloaked raw Bluetooth DualSense: {upperId}");
+                NovaLog.Info($"HidHide cloaked {reason}: {upperId}");
                 return true;
             }
             catch (Exception ex)

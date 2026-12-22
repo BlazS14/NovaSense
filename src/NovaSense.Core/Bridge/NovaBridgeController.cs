@@ -115,6 +115,7 @@ public sealed class NovaBridgeController : IDisposable
     private readonly HidHideService _hidHide = new();
     private readonly ProfileManager _profiles = new();
     private readonly ConcurrentDictionary<string, ActivePadSlot> _activeByPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ulong> _cloakedDuplicateUsb = new(StringComparer.OrdinalIgnoreCase);
     private readonly ActivePadSlot?[] _slots = new ActivePadSlot?[MaxSupportedSlots];
     private readonly object _slotsLock = new();
 
@@ -218,14 +219,13 @@ public sealed class NovaBridgeController : IDisposable
         {
             try
             {
+                var allCandidates = Win32Hid.EnumerateDualSenseDevices();
                 int maxPads = Math.Clamp(_settings.MaxControllers, 1, MaxSupportedSlots);
                 if (ConnectedSlotCount() < maxPads)
                 {
-                    var candidates = Win32Hid.EnumerateDualSenseDevices()
-                        .Where(c => c.IsBluetooth)
-                        .ToList();
+                    var btCandidates = allCandidates.Where(c => c.IsBluetooth).ToList();
 
-                    foreach (var c in candidates)
+                    foreach (var c in btCandidates)
                     {
                         if (ct.IsCancellationRequested || ConnectedSlotCount() >= maxPads)
                             break;
@@ -256,6 +256,11 @@ public sealed class NovaBridgeController : IDisposable
                     }
                 }
 
+                // If an active Bluetooth DualSense is ALSO plugged into a PC USB-C port to charge,
+                // cloak its duplicate physical USB HID (never touching NovaSense's own virtual USB/IP
+                // device or unrelated wired-only controllers!) so games don't fight over LEDs/inputs.
+                SyncDuplicateChargingUsbCloaking(allCandidates);
+
                 await Task.Delay(1100, ct);
             }
             catch (OperationCanceledException)
@@ -266,6 +271,80 @@ public sealed class NovaBridgeController : IDisposable
             {
                 NovaLog.Error($"Discovery loop error: {ex.Message}");
                 await Task.Delay(1500, ct);
+            }
+        }
+    }
+
+    private void SyncDuplicateChargingUsbCloaking(List<Win32Hid.HidDeviceCandidate> allCandidates)
+    {
+        var activeMacs = new HashSet<ulong>();
+        var activeVirtualSerials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        lock (_slotsLock)
+        {
+            for (int i = 0; i < MaxSupportedSlots; i++)
+            {
+                var s = _slots[i];
+                if (s != null && s.BluetoothMac != 0)
+                {
+                    activeMacs.Add(s.BluetoothMac);
+                    activeVirtualSerials.Add(s.SerialKey);
+                }
+            }
+        }
+
+        if (!_settings.EnableHidHide || activeMacs.Count == 0)
+        {
+            foreach (var id in _cloakedDuplicateUsb.Keys.ToList())
+            {
+                _hidHide.UncloakDevice(id);
+                _cloakedDuplicateUsb.Remove(id);
+            }
+            return;
+        }
+
+        var presentUsbIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in allCandidates)
+        {
+            if (c.IsBluetooth || string.IsNullOrWhiteSpace(c.InstanceId))
+                continue;
+
+            presentUsbIds.Add(c.InstanceId);
+
+            if (_cloakedDuplicateUsb.TryGetValue(c.InstanceId, out ulong prevMac))
+            {
+                if (!activeMacs.Contains(prevMac))
+                {
+                    _hidHide.UncloakDevice(c.InstanceId);
+                    _cloakedDuplicateUsb.Remove(c.InstanceId);
+                }
+                continue;
+            }
+
+            if (!Win32Hid.TryReadDualSenseIdentity(c.DevicePath, out string usbSerial, out ulong hwMac))
+                continue;
+
+            // CRITICAL: Never cloak NovaSense's own virtual USB/IP DualSense (it exposes SerialKey as USB serial)!
+            if (!string.IsNullOrEmpty(usbSerial) && activeVirtualSerials.Contains(usbSerial))
+                continue;
+
+            // Only cloak a physical USB-C DualSense whose hardware MAC matches an actively bridged Bluetooth pad!
+            if (hwMac != 0 && activeMacs.Contains(hwMac))
+            {
+                if (_hidHide.CloakDevice(c.InstanceId, $"duplicate USB-C charging cable ({BluetoothPowerOff.FormatMac(hwMac)})"))
+                {
+                    _cloakedDuplicateUsb[c.InstanceId] = hwMac;
+                }
+            }
+        }
+
+        // Uncloak any duplicate USB-C charging instance IDs that were unplugged or whose Bluetooth slot ended
+        foreach (var kv in _cloakedDuplicateUsb.ToList())
+        {
+            if (!presentUsbIds.Contains(kv.Key) || !activeMacs.Contains(kv.Value))
+            {
+                _hidHide.UncloakDevice(kv.Key);
+                _cloakedDuplicateUsb.Remove(kv.Key);
             }
         }
     }
@@ -490,6 +569,8 @@ public sealed class NovaBridgeController : IDisposable
 
         public int SlotIndex { get; }
         public string DevicePath => _bt.DevicePath;
+        public ulong BluetoothMac => _bt.BluetoothMac;
+        public string SerialKey => _bt.SerialKey;
         public bool IsGyroActive => _gyro.IsCurrentlyActive;
 
         public ActivePadSlot(NovaBridgeController owner, int slotIndex, DualSenseBtSession bt)

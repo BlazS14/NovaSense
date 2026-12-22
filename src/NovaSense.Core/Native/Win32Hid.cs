@@ -339,6 +339,66 @@ public static class Win32Hid
 
     public sealed record HidDeviceCandidate(string DevicePath, string InstanceId, ushort VendorId, ushort ProductId, bool IsBluetooth);
 
+    /// <summary>
+    /// Reads the USB serial string and Sony Feature Report 0x09 hardware Bluetooth MAC from a DualSense HID device.
+    /// Used to distinguish NovaSense's virtual USB/IP device (which exposes its 12-hex MAC as USB serial)
+    /// from a duplicate physical USB-C cable connection to the exact same Bluetooth controller.
+    /// </summary>
+    public static bool TryReadDualSenseIdentity(string devicePath, out string usbSerial, out ulong hardwareBtMac)
+    {
+        usbSerial = string.Empty;
+        hardwareBtMac = 0;
+
+        using var handle = CreateFileW(
+            devicePath,
+            0, // Query-only access works even while another app holds the HID device open
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            IntPtr.Zero,
+            OPEN_EXISTING,
+            0,
+            IntPtr.Zero);
+
+        if (handle.IsInvalid)
+            return false;
+
+        try
+        {
+            var serialBuf = new byte[256];
+            if (HidD_GetSerialNumberString(handle, serialBuf, (uint)serialBuf.Length))
+            {
+                usbSerial = Encoding.Unicode.GetString(serialBuf).TrimEnd('\0').Trim();
+            }
+        }
+        catch { }
+
+        try
+        {
+            var feat09 = new byte[64];
+            feat09[0] = 0x09;
+            if (HidD_GetFeature(handle, feat09, 20) || HidD_GetFeature(handle, feat09, 64))
+            {
+                hardwareBtMac = ParseFeature09Mac(feat09);
+            }
+        }
+        catch { }
+
+        return !string.IsNullOrEmpty(usbSerial) || hardwareBtMac != 0;
+    }
+
+    public static ulong ParseFeature09Mac(ReadOnlySpan<byte> feature09)
+    {
+        if (feature09.Length < 7 || feature09[0] != 0x09)
+            return 0;
+
+        // DualSense Feature Report 0x09 stores the 6-byte controller Bluetooth MAC in little-endian at bytes 1..6.
+        return ((ulong)feature09[6] << 40)
+             | ((ulong)feature09[5] << 32)
+             | ((ulong)feature09[4] << 24)
+             | ((ulong)feature09[3] << 16)
+             | ((ulong)feature09[2] << 8)
+             | feature09[1];
+    }
+
     public static List<HidDeviceCandidate> EnumerateDualSenseDevices()
     {
         var results = new List<HidDeviceCandidate>();

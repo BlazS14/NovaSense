@@ -296,5 +296,10 @@ public sealed class ProtocolTests
 
         var slot2 = NovaSense.Core.UsbIp.UsbIpServer.ParseLoopbackPortNumbers(sample, 3242, "1-2");
         Assert.Equal([3], slot2);
+
+        // DualSense Feature Report 0x09 stores 6-byte controller Bluetooth MAC in little-endian at bytes 1..6
+        byte[] feat09 = [0x09, 0x7D, 0x3B, 0x9B, 0x3F, 0x6F, 0x34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        ulong mac = NovaSense.Core.Native.Win32Hid.ParseFeature09Mac(feat09);
+        Assert.Equal("34:6F:3F:9B:3B:7D", NovaSense.Core.Native.BluetoothPowerOff.FormatMac(mac));
     }
 }
