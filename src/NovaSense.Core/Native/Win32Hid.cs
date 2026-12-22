@@ -21,10 +21,20 @@ public static class Win32Hid
 
     public const uint INPUT_MOUSE = 0;
     public const uint INPUT_KEYBOARD = 1;
+    public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     public const uint KEYEVENTF_KEYUP = 0x0002;
-    public const ushort VK_LWIN = 0x5B;
+    public const ushort VK_TAB = 0x09;
+    public const ushort VK_RETURN = 0x0D;
+    public const ushort VK_LSHIFT = 0xA0;
+    public const ushort VK_LCONTROL = 0xA2;
     public const ushort VK_LMENU = 0xA4;
+    public const ushort VK_ESCAPE = 0x1B;
     public const ushort VK_SNAPSHOT = 0x2C;
+    public const ushort VK_D = 0x44;
+    public const ushort VK_G = 0x47;
+    public const ushort VK_LWIN = 0x5B;
+    public const ushort VK_F4 = 0x73;
+    public const ushort VK_F11 = 0x7A;
     public const ushort VK_VOLUME_MUTE = 0xAD;
     public const ushort VK_VOLUME_DOWN = 0xAE;
     public const ushort VK_VOLUME_UP = 0xAF;
@@ -273,30 +283,42 @@ public static class Win32Hid
         }
     }
 
-    public static void SendVirtualKeyPress(ushort vk)
+    [DllImport("user32.dll")]
+    public static extern uint MapVirtualKeyW(uint uCode, uint uMapType);
+
+    private static INPUT MakeKeyInput(ushort vk, bool keyUp)
     {
-        var inputs = new INPUT[]
+        uint flags = keyUp ? KEYEVENTF_KEYUP : 0;
+        if (vk is VK_LWIN or VK_SNAPSHOT)
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        ushort scan = (ushort)MapVirtualKeyW(vk, 0);
+        return new INPUT
         {
-            new() { type = INPUT_KEYBOARD, u = new INPUT_UNION { ki = new KEYBDINPUT { wVk = vk } } },
-            new() { type = INPUT_KEYBOARD, u = new INPUT_UNION { ki = new KEYBDINPUT { wVk = vk, dwFlags = KEYEVENTF_KEYUP } } }
+            type = INPUT_KEYBOARD,
+            u = new INPUT_UNION
+            {
+                ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags }
+            }
         };
+    }
+
+    public static void SendVirtualKeyPress(ushort vk) => SendKeyCombo([], vk);
+
+    public static void SendKeyCombo(ReadOnlySpan<ushort> modifiers, ushort key)
+    {
+        var inputs = new INPUT[modifiers.Length * 2 + 2];
+        int idx = 0;
+        for (int i = 0; i < modifiers.Length; i++)
+            inputs[idx++] = MakeKeyInput(modifiers[i], keyUp: false);
+        inputs[idx++] = MakeKeyInput(key, keyUp: false);
+        inputs[idx++] = MakeKeyInput(key, keyUp: true);
+        for (int i = modifiers.Length - 1; i >= 0; i--)
+            inputs[idx++] = MakeKeyInput(modifiers[i], keyUp: true);
         SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
     }
 
-    public static void SendScreenshotShortcut()
-    {
-        // Win + Alt + PrintScreen (Windows Game Bar / native screenshot)
-        var inputs = new INPUT[]
-        {
-            new() { type = INPUT_KEYBOARD, u = new INPUT_UNION { ki = new KEYBDINPUT { wVk = VK_LWIN } } },
-            new() { type = INPUT_KEYBOARD, u = new INPUT_UNION { ki = new KEYBDINPUT { wVk = VK_LMENU } } },
-            new() { type = INPUT_KEYBOARD, u = new INPUT_UNION { ki = new KEYBDINPUT { wVk = VK_SNAPSHOT } } },
-            new() { type = INPUT_KEYBOARD, u = new INPUT_UNION { ki = new KEYBDINPUT { wVk = VK_SNAPSHOT, dwFlags = KEYEVENTF_KEYUP } } },
-            new() { type = INPUT_KEYBOARD, u = new INPUT_UNION { ki = new KEYBDINPUT { wVk = VK_LMENU, dwFlags = KEYEVENTF_KEYUP } } },
-            new() { type = INPUT_KEYBOARD, u = new INPUT_UNION { ki = new KEYBDINPUT { wVk = VK_LWIN, dwFlags = KEYEVENTF_KEYUP } } }
-        };
-        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
-    }
+    public static void SendScreenshotShortcut() =>
+        SendKeyCombo([VK_LWIN, VK_LMENU], VK_SNAPSHOT);
 
     public sealed record HidDeviceCandidate(string DevicePath, string InstanceId, ushort VendorId, ushort ProductId, bool IsBluetooth);
 

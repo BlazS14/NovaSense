@@ -118,6 +118,7 @@ public partial class MainWindow : Window
             LightModeCombo.SelectedItem = s.LightbarMode;
             PlayerLedCombo.SelectedItem = s.PlayerLedMode;
             YieldToGameCheck.IsChecked = s.YieldToGameLightbar;
+            LightCalibCheck.IsChecked = s.LightbarColorCalibration;
             RedSlider.Value = s.LightbarR;
             GreenSlider.Value = s.LightbarG;
             BlueSlider.Value = s.LightbarB;
@@ -178,6 +179,8 @@ public partial class MainWindow : Window
             SyncMicCheck.IsChecked = s.SyncWindowsMicMute;
             MicLedStyleCombo.SelectedItem = s.MicMuteLedStyle;
             MediaShortcutsCheck.IsChecked = s.EnableMediaShortcuts;
+            CustomKeybindsCheck.IsChecked = s.EnableCustomKeybinds;
+            RebuildKeybindList();
 
             // Profiles & Multi-Pad
             MultiPadPolicyCombo.SelectedItem = s.MultiPadAudioPolicy;
@@ -498,6 +501,7 @@ public partial class MainWindow : Window
         if (LightModeCombo.SelectedItem is LightbarMode lm) s.LightbarMode = lm;
         if (PlayerLedCombo.SelectedItem is PlayerLedMode pm) s.PlayerLedMode = pm;
         s.YieldToGameLightbar = YieldToGameCheck.IsChecked == true;
+        s.LightbarColorCalibration = LightCalibCheck.IsChecked == true;
         s.Save();
         _bridge.NotifySettingsChanged();
     }
@@ -700,9 +704,142 @@ public partial class MainWindow : Window
         s.SyncWindowsMicMute = SyncMicCheck.IsChecked == true;
         if (MicLedStyleCombo.SelectedItem is MicMuteLedStyle st) s.MicMuteLedStyle = st;
         s.EnableMediaShortcuts = MediaShortcutsCheck.IsChecked == true;
+        s.EnableCustomKeybinds = CustomKeybindsCheck.IsChecked == true;
         s.Save();
         QuickMicSyncCheck.IsChecked = s.SyncWindowsMicMute;
         _bridge.NotifySettingsChanged();
+    }
+
+    private void RebuildKeybindList()
+    {
+        if (KeybindListPanel == null) return;
+        KeybindListPanel.Children.Clear();
+
+        var chords = Enum.GetValues<ControllerChord>();
+        var actions = Enum.GetValues<KeybindAction>();
+
+        foreach (var bind in _bridge.Settings.Keybinds.ToList())
+        {
+            var card = new Border
+            {
+                Background = (Brush)FindResource("CardAltBrush"),
+                BorderBrush = (Brush)FindResource("BorderBrush"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(165) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var enabledChk = new CheckBox
+            {
+                IsChecked = bind.Enabled,
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            enabledChk.Checked += (_, _) => { bind.Enabled = true; _bridge.Settings.Save(); };
+            enabledChk.Unchecked += (_, _) => { bind.Enabled = false; _bridge.Settings.Save(); };
+            Grid.SetColumn(enabledChk, 0);
+
+            var chordBox = new System.Windows.Controls.ComboBox
+            {
+                ItemsSource = chords,
+                SelectedItem = bind.Chord,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            chordBox.SelectionChanged += (_, _) =>
+            {
+                if (chordBox.SelectedItem is ControllerChord c) { bind.Chord = c; _bridge.Settings.Save(); }
+            };
+            Grid.SetColumn(chordBox, 1);
+
+            var arrow = new TextBlock
+            {
+                Text = "→",
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = (Brush)FindResource("TextMuted")
+            };
+            Grid.SetColumn(arrow, 2);
+
+            var actionBox = new System.Windows.Controls.ComboBox
+            {
+                ItemsSource = actions,
+                SelectedItem = bind.Action,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
+            };
+            actionBox.SelectionChanged += (_, _) =>
+            {
+                if (actionBox.SelectedItem is KeybindAction a) { bind.Action = a; _bridge.Settings.Save(); }
+            };
+            Grid.SetColumn(actionBox, 3);
+
+            var holdChk = new CheckBox
+            {
+                Content = "Hold 1s",
+                IsChecked = bind.HoldToTrigger,
+                Margin = new Thickness(0, 0, 10, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = "Require holding the chord for 1 second to prevent accidental presses (recommended for Alt+F4)"
+            };
+            holdChk.Checked += (_, _) => { bind.HoldToTrigger = true; _bridge.Settings.Save(); };
+            holdChk.Unchecked += (_, _) => { bind.HoldToTrigger = false; _bridge.Settings.Save(); };
+            Grid.SetColumn(holdChk, 4);
+
+            var delBtn = new Button
+            {
+                Content = "✕",
+                Style = (Style)FindResource("DangerButton"),
+                Padding = new Thickness(9, 4, 9, 4),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            delBtn.Click += (_, _) =>
+            {
+                _bridge.Settings.Keybinds.Remove(bind);
+                _bridge.Settings.Save();
+                RebuildKeybindList();
+            };
+            Grid.SetColumn(delBtn, 5);
+
+            row.Children.Add(enabledChk);
+            row.Children.Add(chordBox);
+            row.Children.Add(arrow);
+            row.Children.Add(actionBox);
+            row.Children.Add(holdChk);
+            row.Children.Add(delBtn);
+            card.Child = row;
+            KeybindListPanel.Children.Add(card);
+        }
+    }
+
+    private void OnAddKeybindClick(object sender, RoutedEventArgs e)
+    {
+        var used = _bridge.Settings.Keybinds.Select(k => k.Chord).ToHashSet();
+        var nextChord = Enum.GetValues<ControllerChord>().FirstOrDefault(c => !used.Contains(c));
+        _bridge.Settings.Keybinds.Add(new ControllerKeybind
+        {
+            Chord = nextChord,
+            Action = KeybindAction.AltEnterFullscreen,
+            HoldToTrigger = false,
+            Enabled = true
+        });
+        _bridge.Settings.Save();
+        RebuildKeybindList();
+    }
+
+    private void OnResetKeybindsClick(object sender, RoutedEventArgs e)
+    {
+        _bridge.Settings.Keybinds = NovaSettings.CreateDefaultKeybinds();
+        _bridge.Settings.Save();
+        RebuildKeybindList();
     }
 
     private void OnMultiPadSettingChanged(object sender, RoutedEventArgs e)

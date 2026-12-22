@@ -217,6 +217,29 @@ public sealed class LightbarEngine
         _ => 0x04
     };
 
+    public static (byte R, byte G, byte B) CalibrateForHardwareLed(byte r, byte g, byte b, bool enabled)
+    {
+        if (!enabled)
+            return (r, g, b);
+
+        // DualSense RGB LEDs are linear PWM with stronger green/blue diodes than red.
+        // Apply sRGB -> linear gamma (2.1) and mild G/B balance so red looks pure red,
+        // orange looks warm orange, and white looks crisp neutral white on hardware.
+        return (
+            GammaCorrect(r, 1.00),
+            GammaCorrect(g, 0.86),
+            GammaCorrect(b, 0.78)
+        );
+    }
+
+    private static byte GammaCorrect(byte channel, double balance)
+    {
+        if (channel == 0) return 0;
+        double linear = Math.Pow(channel / 255.0, 2.1) * balance;
+        int v = (int)Math.Round(linear * 255.0);
+        return (byte)Math.Clamp(v, 1, 255);
+    }
+
     private static byte Scale(byte channel, double factor) =>
         (byte)Math.Clamp((int)Math.Round(channel * factor), 0, 255);
 

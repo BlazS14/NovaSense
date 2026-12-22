@@ -490,6 +490,11 @@ public sealed class NovaBridgeController : IDisposable
             _shortcuts.ShortcutTriggered += label =>
             {
                 NovaLog.Info($"[P{SlotIndex + 1}] Shortcut: {label}");
+                if (label.Contains("Alt+F4", StringComparison.OrdinalIgnoreCase))
+                    _lightbar.TriggerFlash(255, 20, 20, 350);
+                else if (label.Contains("Alt+Tab", StringComparison.OrdinalIgnoreCase) || label.Contains("Desktop", StringComparison.OrdinalIgnoreCase))
+                    _lightbar.TriggerFlash(0, 200, 255, 250);
+                _stateDirty = true;
             };
         }
 
@@ -576,15 +581,17 @@ public sealed class NovaBridgeController : IDisposable
             _activeR = initialLight.R;
             _activeG = initialLight.G;
             _activeB = initialLight.B;
+            var (initHwR, initHwG, initHwB) = LightbarEngine.CalibrateForHardwareLed(
+                initialLight.R, initialLight.G, initialLight.B, initialLight.OverrideGame && effStart.LightbarColorCalibration);
 
             _bt.WriteReport(DualSenseBtPackets.BuildBt32LightbarUnlockReport(
-                ref btSeq, initialLight.R, initialLight.G, initialLight.B, initialLight.PlayerLedMask));
+                ref btSeq, initHwR, initHwG, initHwB, initialLight.PlayerLedMask));
 
             var initPayload = new byte[47];
             _triggers.ApplyToPayload(initPayload, effStart);
             _bt.WriteReport(DualSenseBtPackets.BuildBt31StateReport(
                 initPayload, ref btSeq, false, false, false,
-                initialLight.R, initialLight.G, initialLight.B, initialLight.PlayerLedMask,
+                initHwR, initHwG, initHwB, initialLight.PlayerLedMask,
                 applyCustomLights: true, unlockLightbarSetup: true,
                 muteLedMode: _shortcuts.GetDesiredMuteLedMode(effStart)));
 
@@ -642,10 +649,12 @@ public sealed class NovaBridgeController : IDisposable
                         _activeR = light.R;
                         _activeG = light.G;
                         _activeB = light.B;
+                        var (hwR, hwG, hwB) = LightbarEngine.CalibrateForHardwareLed(
+                            light.R, light.G, light.B, light.OverrideGame && eff.LightbarColorCalibration);
 
                         var pkt31 = DualSenseBtPackets.BuildBt31StateReport(
                             copy47, ref btSeq, hapticsStreaming, speakerActive, snapState.HeadphonesPlugged,
-                            light.R, light.G, light.B, light.PlayerLedMask,
+                            hwR, hwG, hwB, light.PlayerLedMask,
                             applyCustomLights: true,
                             muteLedMode: _shortcuts.GetDesiredMuteLedMode(eff));
                         _bt.WriteReport(pkt31);

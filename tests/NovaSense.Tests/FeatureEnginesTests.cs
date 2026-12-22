@@ -25,6 +25,7 @@ public sealed class FeatureEnginesTests
     private sealed class FakeActions : ISystemShortcutActions
     {
         public int VolUp, VolDown, Next, Prev, PlayPause, Screenshot;
+        public List<KeybindAction> ExecutedKeybinds { get; } = [];
         public bool MicMuted;
         public void VolumeUp() => VolUp++;
         public void VolumeDown() => VolDown++;
@@ -32,6 +33,7 @@ public sealed class FeatureEnginesTests
         public void MediaPrev() => Prev++;
         public void MediaPlayPause() => PlayPause++;
         public void TakeScreenshot() => Screenshot++;
+        public void ExecuteKeybind(KeybindAction action) => ExecutedKeybinds.Add(action);
         public bool TryToggleMicMute(out bool newMutedState) { MicMuted = !MicMuted; newMutedState = MicMuted; return true; }
         public bool TryGetMicMuted(out bool muted) { muted = MicMuted; return true; }
     }
@@ -77,8 +79,34 @@ public sealed class FeatureEnginesTests
         var payload = new byte[47];
         triggers.ApplyToPayload(payload, s);
         Assert.Equal(0x0C, payload[0] & 0x0C);
-        Assert.Equal(0x02, payload[10]); // R2 Weapon (Section mode 0x02)
-        Assert.Equal(0x22, payload[21]); // L2 Bow (Mode 0x22)
+        Assert.Equal(0x25, payload[10]); // R2 Weapon (PS5 SDK 0x25)
+        Assert.Equal(0x22, payload[21]); // L2 Bow (0x22)
+
+        // Switching to Off MUST still set valid flags 0x0C and write 0x05 release!
+        s.LeftTriggerPreset = TriggerEffectPreset.Off;
+        s.RightTriggerPreset = TriggerEffectPreset.Off;
+        var offPayload = new byte[47];
+        triggers.ApplyToPayload(offPayload, s);
+        Assert.Equal(0x0C, offPayload[0] & 0x0C);
+        Assert.Equal(0x05, offPayload[10]);
+        Assert.Equal(0x05, offPayload[21]);
+
+        // MachineGun uses 0x27 Machine with non-zero frequency & period
+        Span<byte> mg = stackalloc byte[11];
+        DualSenseTriggers.EncodeEffect(mg, TriggerEffectPreset.MachineGun, 2, 7, 18);
+        Assert.Equal(0x27, mg[0]);
+        Assert.True(mg[4] >= 6);
+        Assert.True(mg[5] >= 1);
+
+        // Vibration uses 0x26 with frequency at byte 9
+        Span<byte> vib = stackalloc byte[11];
+        DualSenseTriggers.EncodeEffect(vib, TriggerEffectPreset.Vibration, 2, 7, 24);
+        Assert.Equal(0x26, vib[0]);
+        Assert.Equal(24, vib[9]);
+
+        // Restore Bow/Weapon & verify Yield to Game
+        s.LeftTriggerPreset = TriggerEffectPreset.Bow;
+        s.RightTriggerPreset = TriggerEffectPreset.Weapon;
 
         // Now simulate a native game sending Rigid resistance (0x01) to R2
         var game = new byte[47];
@@ -170,6 +198,37 @@ public sealed class FeatureEnginesTests
         Assert.Null(powerOffReason);
         engine.Process(new DualSenseInputState { PsButton = true, Options = true }, s, 3600);
         Assert.NotNull(powerOffReason);
+    }
+
+    [Fact]
+    public void CustomKeybinds_FiresAltTabWinDAndHoldSafeAltF4()
+    {
+        var actions = new FakeActions();
+        var engine = new ShortcutsAndPowerEngine(actions);
+        var s = new NovaSettings { EnableCustomKeybinds = true };
+
+        // PS + L1 -> Alt+Tab immediately
+        engine.Process(new DualSenseInputState { PsButton = true, L1 = true }, s, 1000);
+        Assert.Contains(KeybindAction.AltTab, actions.ExecutedKeybinds);
+
+        // PS + R1 -> Win+D Show Desktop immediately
+        engine.Process(new DualSenseInputState { PsButton = true, R1 = true }, s, 1100);
+        Assert.Contains(KeybindAction.ShowDesktopWinD, actions.ExecutedKeybinds);
+
+        // PS + Square -> requires 1.0s hold before firing Alt+F4
+        engine.Process(new DualSenseInputState { PsButton = true, Square = true }, s, 2000);
+        engine.Process(new DualSenseInputState { PsButton = true, Square = true }, s, 2500);
+        Assert.DoesNotContain(KeybindAction.ExitAppAltF4, actions.ExecutedKeybinds);
+        engine.Process(new DualSenseInputState { PsButton = true, Square = true }, s, 3100);
+        Assert.Contains(KeybindAction.ExitAppAltF4, actions.ExecutedKeybinds);
+
+        // LED Color Calibration keeps Pure Red pure and attenuates secondary blue/green bleed
+        var (r, g, b) = LightbarEngine.CalibrateForHardwareLed(255, 0, 0, true);
+        Assert.Equal((byte)255, r);
+        Assert.Equal((byte)0, g);
+        Assert.Equal((byte)0, b);
+        var (_, g2, b2) = LightbarEngine.CalibrateForHardwareLed(255, 80, 80, true);
+        Assert.True(g2 < 30 && b2 < 30);
     }
 
     [Fact]

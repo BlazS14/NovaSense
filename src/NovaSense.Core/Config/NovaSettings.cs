@@ -60,6 +60,44 @@ public enum MicMuteLedStyle
     Off
 }
 
+public enum ControllerChord
+{
+    PsL1,
+    PsR1,
+    PsSquare,
+    PsCircle,
+    PsTriangle,
+    PsCross,
+    MuteL1,
+    MuteR1,
+    CreateOptions
+}
+
+public enum KeybindAction
+{
+    Disabled,
+    AltTab,
+    ShowDesktopWinD,
+    TaskViewWinTab,
+    ExitAppAltF4,
+    Escape,
+    Enter,
+    AltEnterFullscreen,
+    F11Fullscreen,
+    GameBarWinG,
+    TaskManager,
+    VolumeMute,
+    Screenshot
+}
+
+public sealed class ControllerKeybind
+{
+    public ControllerChord Chord { get; set; } = ControllerChord.PsL1;
+    public KeybindAction Action { get; set; } = KeybindAction.AltTab;
+    public bool HoldToTrigger { get; set; } = false; // 1.0s hold safety for ExitAppAltF4
+    public bool Enabled { get; set; } = true;
+}
+
 public enum MultiPadAudioPolicy
 {
     AutoSmartBandwidth,
@@ -129,7 +167,10 @@ public sealed class NovaSettings
     public int LeftTriggerStrength { get; set; } = 6; // 1..8
     public int RightTriggerStart { get; set; } = 2;   // 0..8
     public int RightTriggerStrength { get; set; } = 6;// 1..8
-    public int TriggerVibrationHz { get; set; } = 28; // 5..60
+    public int TriggerVibrationHz { get; set; } = 16; // 5..60
+
+    // Lightbar hardware LED gamma calibration (DualSense PWM LEDs are linear, not sRGB)
+    public bool LightbarColorCalibration { get; set; } = true;
 
     // Stick Calibration & Shaping
     public double LeftStickDeadzone { get; set; } = 0.0;      // 0..0.35
@@ -166,6 +207,17 @@ public sealed class NovaSettings
     public bool EnableMediaShortcuts { get; set; } = true; // PS + D-Pad / Cross / Create
     public bool SyncWindowsMicMute { get; set; } = true;
     public MicMuteLedStyle MicMuteLedStyle { get; set; } = MicMuteLedStyle.SolidWhenMuted;
+    public bool EnableCustomKeybinds { get; set; } = true;
+    public List<ControllerKeybind> Keybinds { get; set; } = CreateDefaultKeybinds();
+
+    public static List<ControllerKeybind> CreateDefaultKeybinds() =>
+    [
+        new ControllerKeybind { Chord = ControllerChord.PsL1, Action = KeybindAction.AltTab, HoldToTrigger = false, Enabled = true },
+        new ControllerKeybind { Chord = ControllerChord.PsR1, Action = KeybindAction.ShowDesktopWinD, HoldToTrigger = false, Enabled = true },
+        new ControllerKeybind { Chord = ControllerChord.PsSquare, Action = KeybindAction.ExitAppAltF4, HoldToTrigger = true, Enabled = true },
+        new ControllerKeybind { Chord = ControllerChord.PsCircle, Action = KeybindAction.Escape, HoldToTrigger = false, Enabled = true },
+        new ControllerKeybind { Chord = ControllerChord.PsTriangle, Action = KeybindAction.TaskViewWinTab, HoldToTrigger = false, Enabled = true }
+    ];
 
     // Per-App Auto-Profiles
     public bool EnableAutoProfiles { get; set; } = true;
@@ -201,6 +253,8 @@ public sealed class NovaSettings
                 if (loaded != null)
                 {
                     loaded.Profiles ??= [];
+                    if (loaded.Keybinds == null || loaded.Keybinds.Count == 0)
+                        loaded.Keybinds = CreateDefaultKeybinds();
                     loaded.Clamp();
                     return loaded;
                 }
@@ -251,6 +305,7 @@ public sealed class NovaSettings
         GyroSmoothing = Math.Clamp(GyroSmoothing, 0.0, 0.85);
         IdleAutoOffMinutes = Math.Clamp(IdleAutoOffMinutes, 0, 120);
         Profiles ??= [];
+        Keybinds ??= CreateDefaultKeybinds();
     }
 
     public NovaSettings Clone()

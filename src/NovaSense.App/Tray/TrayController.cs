@@ -72,9 +72,10 @@ public sealed class TrayController : IDisposable
         AddLightPreset(lightMenu, "Battery Gradient", () => _bridge.Settings.LightbarMode = LightbarMode.BatteryGradient);
         AddLightPreset(lightMenu, "Audio / Haptics Reactive", () => _bridge.Settings.LightbarMode = LightbarMode.AudioReactive);
         AddLightPreset(lightMenu, "Player Slot Colors (P1–P5)", () => _bridge.Settings.LightbarMode = LightbarMode.PlayerSlotColor);
-        AddLightPreset(lightMenu, "PS5 Blue", () => { _bridge.Settings.LightbarMode = LightbarMode.Solid; _bridge.Settings.LightbarR = 0; _bridge.Settings.LightbarG = 110; _bridge.Settings.LightbarB = 255; });
-        AddLightPreset(lightMenu, "Neon Pink", () => { _bridge.Settings.LightbarMode = LightbarMode.Solid; _bridge.Settings.LightbarR = 255; _bridge.Settings.LightbarG = 30; _bridge.Settings.LightbarB = 138; });
-        AddLightPreset(lightMenu, "Cyan", () => { _bridge.Settings.LightbarMode = LightbarMode.Solid; _bridge.Settings.LightbarR = 0; _bridge.Settings.LightbarG = 229; _bridge.Settings.LightbarB = 255; });
+        AddLightPreset(lightMenu, "PS5 Blue", () => { _bridge.Settings.LightbarMode = LightbarMode.Solid; _bridge.Settings.LightbarR = 0; _bridge.Settings.LightbarG = 80; _bridge.Settings.LightbarB = 255; });
+        AddLightPreset(lightMenu, "Pure Red", () => { _bridge.Settings.LightbarMode = LightbarMode.Solid; _bridge.Settings.LightbarR = 255; _bridge.Settings.LightbarG = 0; _bridge.Settings.LightbarB = 0; });
+        AddLightPreset(lightMenu, "Hot Pink", () => { _bridge.Settings.LightbarMode = LightbarMode.Solid; _bridge.Settings.LightbarR = 255; _bridge.Settings.LightbarG = 0; _bridge.Settings.LightbarB = 120; });
+        AddLightPreset(lightMenu, "Cyan", () => { _bridge.Settings.LightbarMode = LightbarMode.Solid; _bridge.Settings.LightbarR = 0; _bridge.Settings.LightbarG = 230; _bridge.Settings.LightbarB = 255; });
         AddLightPreset(lightMenu, "Rainbow Wave", () => _bridge.Settings.LightbarMode = LightbarMode.Rainbow);
         AddLightPreset(lightMenu, "Breathing", () => _bridge.Settings.LightbarMode = LightbarMode.Breathing);
         AddLightPreset(lightMenu, "Off", () => _bridge.Settings.LightbarMode = LightbarMode.Off);

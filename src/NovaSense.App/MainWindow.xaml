@@ -236,17 +236,18 @@
                                     </StackPanel>
                                 </Grid>
 
-                                <CheckBox x:Name="YieldToGameCheck" Content="Yield Lightbar to Games &amp; Mods (lets games dynamically control LED colors)" Checked="OnLightSettingChanged" Unchecked="OnLightSettingChanged" Margin="0,0,0,14" />
+                                <CheckBox x:Name="YieldToGameCheck" Content="Yield Lightbar to Games &amp; Mods (lets games dynamically control LED colors)" Checked="OnLightSettingChanged" Unchecked="OnLightSettingChanged" Margin="0,0,0,6" />
+                                <CheckBox x:Name="LightCalibCheck" Content="Hardware LED Color Calibration (gamma-corrects DualSense LEDs so Red &amp; Orange look true)" Checked="OnLightSettingChanged" Unchecked="OnLightSettingChanged" Margin="0,0,0,14" />
 
                                 <TextBlock Text="Curated Swatches" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
                                 <WrapPanel Margin="0,0,0,14">
-                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#0066FF" Tag="0,102,255" ToolTip="PS5 Blue" Click="OnColorPresetClick" />
-                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#00E5FF" Tag="0,229,255" ToolTip="Electric Cyan" Click="OnColorPresetClick" />
-                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#22D67B" Tag="34,214,123" ToolTip="Emerald" Click="OnColorPresetClick" />
-                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#FF9F0A" Tag="255,159,10" ToolTip="Solar Amber" Click="OnColorPresetClick" />
-                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#FF2D55" Tag="255,45,85" ToolTip="Crimson" Click="OnColorPresetClick" />
-                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#FF1E8A" Tag="255,30,138" ToolTip="Neon Pink" Click="OnColorPresetClick" />
-                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#9D4EDD" Tag="157,78,221" ToolTip="Ultraviolet" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#0050FF" Tag="0,80,255" ToolTip="PS5 Blue" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#00E6FF" Tag="0,230,255" ToolTip="Electric Cyan" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#00FF23" Tag="0,255,35" ToolTip="Pure Green" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#FF4B00" Tag="255,75,0" ToolTip="Warm Orange" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#FF0000" Tag="255,0,0" ToolTip="Pure Red" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#FF0078" Tag="255,0,120" ToolTip="Hot Pink" Click="OnColorPresetClick" />
+                                    <Button Style="{StaticResource ColorSwatchButton}" Background="#9100FF" Tag="145,0,255" ToolTip="Ultraviolet" Click="OnColorPresetClick" />
                                     <Button Style="{StaticResource ColorSwatchButton}" Background="#FFFFFF" Tag="255,255,255" ToolTip="Pure White" Click="OnColorPresetClick" />
                                 </WrapPanel>
 
@@ -526,62 +527,81 @@
                     </Grid>
 
                     <!-- ==================== PAGE 5: SHORTCUTS & POWER ==================== -->
-                    <Grid x:Name="PageShortcuts" Visibility="Collapsed">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="16" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
+                    <StackPanel x:Name="PageShortcuts" Visibility="Collapsed">
+                        <Grid Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="16" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
 
-                        <!-- Power & Idle Sleep -->
-                        <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+                            <!-- Power & Idle Sleep -->
+                            <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="Bluetooth Power &amp; Idle Auto-Sleep" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="Windows never sleeps Bluetooth DualSense controllers on its own. NovaSense cuts the Bluetooth link after idle timeout to save battery." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,14" />
+
+                                    <Grid Margin="0,0,0,14">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="130" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="65" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Idle Auto-Off" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                        <Slider Grid.Column="1" x:Name="IdleOffSlider" Minimum="0" Maximum="60" IsSnapToTickEnabled="True" TickFrequency="5" ValueChanged="OnPowerSliderChanged" />
+                                        <TextBlock Grid.Column="2" x:Name="IdleOffVal" HorizontalAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                    </Grid>
+
+                                    <CheckBox x:Name="PowerOffChordCheck" Content="Quick Power-Off Chord (Hold PS + Options for 1.5s)" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" />
+                                    <CheckBox x:Name="LowBatteryAlertCheck" Content="Show Low-Battery Notification at 20%" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+
+                                    <WrapPanel Margin="0,12,0,0">
+                                        <Button Style="{StaticResource DangerButton}" Content="Power Off Selected Pad" Click="OnPowerOffPadClick" Margin="0,0,8,0" />
+                                        <Button Content="Power Off All Pads" Click="OnPowerOffAllClick" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Mic Sync & Couch Media Chords -->
+                            <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                                <StackPanel>
+                                    <TextBlock Text="Windows Mic Sync &amp; Media Chords" Style="{StaticResource SectionTitle}" />
+                                    <CheckBox x:Name="SyncMicCheck" Content="Sync DualSense Mute Button with Windows Default Mic" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" />
+                                    <TextBlock Text="Orange Mute LED Style" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,5" />
+                                    <ComboBox x:Name="MicLedStyleCombo" SelectionChanged="OnShortcutSettingChanged" Margin="0,0,0,12" />
+
+                                    <CheckBox x:Name="MediaShortcutsCheck" Content="Enable Couch Media &amp; Volume Shortcuts" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" Margin="0,0,0,8" />
+
+                                    <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10">
+                                        <StackPanel>
+                                            <TextBlock Text="PS + D-Pad Up / Down  →  Windows Master Volume" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
+                                            <TextBlock Text="PS + D-Pad Left / Right  →  Previous / Next Track" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
+                                            <TextBlock Text="PS + Cross (✕)  →  Play / Pause  •  PS + Create  →  Screenshot" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Customizable Window Control & Game Exit Keybinds -->
+                        <Border Style="{StaticResource CardStyle}">
                             <StackPanel>
-                                <TextBlock Text="Bluetooth Power &amp; Idle Auto-Sleep" Style="{StaticResource SectionTitle}" />
-                                <TextBlock Text="Windows never sleeps Bluetooth DualSense controllers on its own. NovaSense automatically cuts the Bluetooth link after idle timeout to protect your battery." FontSize="12" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,14" />
-
-                                <Grid Margin="0,0,0,14">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="130" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="65" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Idle Auto-Off" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-                                    <Slider Grid.Column="1" x:Name="IdleOffSlider" Minimum="0" Maximum="60" IsSnapToTickEnabled="True" TickFrequency="5" ValueChanged="OnPowerSliderChanged" />
-                                    <TextBlock Grid.Column="2" x:Name="IdleOffVal" HorizontalAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                <Grid Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <TextBlock Text="Window Control &amp; Custom Controller Keybinds" Style="{StaticResource SectionTitle}" Margin="0" />
+                                        <TextBlock Text="Switch out of fullscreen games, jump to Desktop, or safely close apps from the couch using DualSense chords." FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <CheckBox x:Name="CustomKeybindsCheck" Content="Enabled" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" Margin="0,0,12,0" />
+                                        <Button Content="Add Keybind" Style="{StaticResource PrimaryButton}" Click="OnAddKeybindClick" Padding="12,5" Margin="0,0,8,0" />
+                                        <Button Content="Reset Defaults" Click="OnResetKeybindsClick" Padding="12,5" />
+                                    </StackPanel>
                                 </Grid>
 
-                                <CheckBox x:Name="PowerOffChordCheck" Content="Quick Power-Off Chord (Hold PS + Options for 1.5s)" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" />
-                                <CheckBox x:Name="LowBatteryAlertCheck" Content="Show Low-Battery Notification at 20%" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
-
-                                <WrapPanel Margin="0,14,0,0">
-                                    <Button Style="{StaticResource DangerButton}" Content="Power Off Selected Pad" Click="OnPowerOffPadClick" Margin="0,0,8,0" />
-                                    <Button Content="Power Off All Pads" Click="OnPowerOffAllClick" />
-                                </WrapPanel>
+                                <StackPanel x:Name="KeybindListPanel" />
                             </StackPanel>
                         </Border>
-
-                        <!-- Mic Sync & Couch Media Chords -->
-                        <Border Grid.Column="2" Style="{StaticResource CardStyle}">
-                            <StackPanel>
-                                <TextBlock Text="Windows Mic Sync &amp; Couch Shortcuts" Style="{StaticResource SectionTitle}" />
-                                <CheckBox x:Name="SyncMicCheck" Content="Sync DualSense Mute Button with Windows Default Mic" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" />
-                                <TextBlock Text="Orange Mute LED Style" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,8,0,5" />
-                                <ComboBox x:Name="MicLedStyleCombo" SelectionChanged="OnShortcutSettingChanged" Margin="0,0,0,14" />
-
-                                <CheckBox x:Name="MediaShortcutsCheck" Content="Enable Couch Media &amp; Volume Shortcuts" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" Margin="0,0,0,10" />
-
-                                <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
-                                    <StackPanel>
-                                        <TextBlock Text="PS + D-Pad Up / Down  →  Windows Master Volume" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
-                                        <TextBlock Text="PS + D-Pad Left / Right  →  Previous / Next Track" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
-                                        <TextBlock Text="PS + Cross (✕)  →  Play / Pause Media" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
-                                        <TextBlock Text="PS + Create  →  Take Windows Screenshot" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
-                                        <TextBlock Text="Mute + Touchpad Click  →  Toggle Trackpad Mouse" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,2" />
-                                    </StackPanel>
-                                </Border>
-                            </StackPanel>
-                        </Border>
-                    </Grid>
+                    </StackPanel>
 
                     <!-- ==================== PAGE 6: PROFILES & MULTI-PAD ==================== -->
                     <StackPanel x:Name="PageProfiles" Visibility="Collapsed">

@@ -4,7 +4,13 @@ namespace NovaSense.Core.Protocol;
 
 /// <summary>
 /// Encodes authentic 11-byte Sony DualSense adaptive trigger effect blocks (L2 &amp; R2)
-/// and detects native game trigger commands so Yield-to-Game keeps native game effects intact.
+/// using official PS5 hardware opcodes:
+/// - 0x05 = Off (explicitly releases latched motor tension!)
+/// - 0x21 = Feedback / Rigid continuous resistance across zones
+/// - 0x22 = Bow (progressive tension + crisp snapback)
+/// - 0x25 = Weapon / HairTrigger (tactile wall + sharp snap break)
+/// - 0x26 = Vibration (continuous multi-zone high-frequency rumble)
+/// - 0x27 = Machine / MachineGun (rhythmic mechanical kickback pushing your finger back!)
 /// </summary>
 public sealed class DualSenseTriggers
 {
@@ -20,7 +26,7 @@ public sealed class DualSenseTriggers
 
     private long _testPulseUntilTicks;
 
-    public void TriggerTestPulse(int durationMs = 1500)
+    public void TriggerTestPulse(int durationMs = 2000)
     {
         lock (_lock)
         {
@@ -46,7 +52,6 @@ public sealed class DualSenseTriggers
             {
                 var rSlice = usbPayload47.Slice(10, TriggerBlockLength);
                 rSlice.CopyTo(_lastGameRight);
-                // Mode 0x05 = Off/No Resistance, 0x00 = Off
                 _gameRightActive = rSlice[0] is not (0x00 or 0x05);
                 if (_gameRightActive)
                     _lastGameRightTicks = now;
@@ -97,98 +102,138 @@ public sealed class DualSenseTriggers
         int rightStart = settings.LinkTriggers ? settings.LeftTriggerStart : settings.RightTriggerStart;
         int rightStrength = settings.LinkTriggers ? settings.LeftTriggerStrength : settings.RightTriggerStrength;
 
-        if (!yieldRight && (rightPreset != TriggerEffectPreset.Off || testing))
+        // Always write R2 (including 0x05 Off) when not yielding to a game so changing to Off releases the motor!
+        if (!yieldRight)
         {
             payload47[0] |= 0x04;
-            EncodeEffect(payload47.Slice(10, TriggerBlockLength),
-                rightPreset == TriggerEffectPreset.Off ? TriggerEffectPreset.Weapon : rightPreset,
-                rightStart, rightStrength, settings.TriggerVibrationHz);
+            var preset = (testing && rightPreset == TriggerEffectPreset.Off) ? TriggerEffectPreset.Weapon : rightPreset;
+            EncodeEffect(payload47.Slice(10, TriggerBlockLength), preset, rightStart, rightStrength, settings.TriggerVibrationHz);
         }
 
-        if (!yieldLeft && (leftPreset != TriggerEffectPreset.Off || testing))
+        // Always write L2 (including 0x05 Off) when not yielding to a game so changing to Off releases the motor!
+        if (!yieldLeft)
         {
             payload47[0] |= 0x08;
-            EncodeEffect(payload47.Slice(21, TriggerBlockLength),
-                leftPreset == TriggerEffectPreset.Off ? TriggerEffectPreset.Weapon : leftPreset,
-                leftStart, leftStrength, settings.TriggerVibrationHz);
+            var preset = (testing && leftPreset == TriggerEffectPreset.Off) ? TriggerEffectPreset.Weapon : leftPreset;
+            EncodeEffect(payload47.Slice(21, TriggerBlockLength), preset, leftStart, leftStrength, settings.TriggerVibrationHz);
         }
     }
 
-    /// <summary>
-    /// Encodes a DualSense hardware trigger effect into an 11-byte trigger block.
-    /// Hardware modes: 0x05 = Off, 0x01 = Continuous Resistance, 0x02 = Section/Weapon,
-    /// 0x06 = Vibration, 0x22 = Bow, 0x26 = Machine/Rapid Pulse.
-    /// </summary>
     public static void EncodeEffect(
         Span<byte> block11,
         TriggerEffectPreset preset,
         int startZone,
         int strength,
-        int vibrationHz = 28)
+        int vibrationHz = 16)
     {
         block11[..TriggerBlockLength].Clear();
         int start = Math.Clamp(startZone, 0, 8);
         int str = Math.Clamp(strength, 1, 8);
-        byte startByte = (byte)(start * 28); // 0..224
-        byte forceByte = (byte)Math.Clamp(str * 31, 16, 255);
-        byte hz = (byte)Math.Clamp(vibrationHz, 5, 60);
+        byte str3 = (byte)((str - 1) & 0x07); // 3-bit hardware force 0..7
+        byte hz = (byte)Math.Clamp(vibrationHz, 4, 60);
 
         switch (preset)
         {
             case TriggerEffectPreset.Off:
-                block11[0] = 0x05; // Clean release
+                block11[0] = 0x05; // Explicit hardware release (clears latched resistance)
                 break;
 
             case TriggerEffectPreset.HairTrigger:
-                // Sharp early digital click-wall right near the top of pull (Section mode 0x02)
-                block11[0] = 0x02;
-                block11[1] = 0x18; // Start very early
-                block11[2] = 0x30; // Short crisp snap break
-                block11[3] = forceByte;
+            {
+                // Ultra-early tactile click-wall right near the top of pull (Weapon 0x25, zones 1..2)
+                block11[0] = 0x25;
+                ushort mask = (1 << 1) | (1 << 2);
+                block11[1] = (byte)(mask & 0xFF);
+                block11[2] = (byte)((mask >> 8) & 0x03);
+                block11[3] = str3;
                 break;
+            }
 
             case TriggerEffectPreset.Rigid:
-                // Continuous smooth resistance from startZone to bottom (Mode 0x01)
-                block11[0] = 0x01;
-                block11[1] = startByte;
-                block11[2] = forceByte;
+            {
+                // Official Feedback mode (0x21): smooth constant resistance across all zones start..9
+                block11[0] = 0x21;
+                ushort activeZones = 0;
+                uint forceZones = 0;
+                for (int z = start; z < 10; z++)
+                {
+                    activeZones |= (ushort)(1 << z);
+                    forceZones |= (uint)str3 << (3 * z);
+                }
+                block11[1] = (byte)(activeZones & 0xFF);
+                block11[2] = (byte)((activeZones >> 8) & 0x03);
+                block11[3] = (byte)(forceZones & 0xFF);
+                block11[4] = (byte)((forceZones >> 8) & 0xFF);
+                block11[5] = (byte)((forceZones >> 16) & 0xFF);
+                block11[6] = (byte)((forceZones >> 24) & 0xFF);
                 break;
+            }
 
             case TriggerEffectPreset.Weapon:
-                // Classic two-stage firearm trigger wall + clean snap break (Mode 0x02)
-                block11[0] = 0x02;
-                block11[1] = (byte)Math.Clamp(start * 26 + 32, 32, 160);
-                block11[2] = (byte)Math.Clamp(start * 26 + 115, 96, 235);
-                block11[3] = forceByte;
+            {
+                // Official Weapon mode (0x25): crisp two-stage wall from start..end then snap release
+                block11[0] = 0x25;
+                int sPos = Math.Clamp(start, 2, 7);
+                int ePos = Math.Clamp(sPos + 2, 3, 8);
+                ushort mask = (ushort)((1 << sPos) | (1 << ePos));
+                block11[1] = (byte)(mask & 0xFF);
+                block11[2] = (byte)((mask >> 8) & 0x03);
+                block11[3] = str3;
                 break;
+            }
 
             case TriggerEffectPreset.Bow:
-                // Progressive tension build + snapback (Mode 0x22)
+            {
+                // Official Bow mode (0x22): progressive tension build + forceful snapback
                 block11[0] = 0x22;
-                ushort bowMask = (ushort)((1 << Math.Clamp(start + 1, 1, 8)) | (1 << Math.Clamp(start + 4, 3, 9)));
-                block11[1] = (byte)(bowMask & 0xFF);
-                block11[2] = (byte)((bowMask >> 8) & 0x03);
-                block11[3] = (byte)(((Math.Clamp(str - 1, 0, 7)) & 0x07) | ((Math.Clamp(str - 1, 0, 7) & 0x07) << 3));
+                int sPos = Math.Clamp(start, 1, 6);
+                int ePos = Math.Clamp(sPos + 3, 4, 8);
+                ushort mask = (ushort)((1 << sPos) | (1 << ePos));
+                block11[1] = (byte)(mask & 0xFF);
+                block11[2] = (byte)((mask >> 8) & 0x03);
+                byte snap = (byte)Math.Clamp((int)str3, 1, 7);
+                block11[3] = (byte)((str3 & 0x07) | ((snap & 0x07) << 3));
                 break;
+            }
 
             case TriggerEffectPreset.MachineGun:
-                // Rapid recoil oscillation across active pull zone (Mode 0x26)
-                block11[0] = 0x26;
-                ushort mgMask = (ushort)((1 << Math.Clamp(start + 1, 1, 7)) | (1 << 9));
-                block11[1] = (byte)(mgMask & 0xFF);
-                block11[2] = (byte)((mgMask >> 8) & 0x03);
-                block11[3] = (byte)((Math.Clamp(str - 1, 0, 7) & 0x07) | ((Math.Clamp(str / 2, 0, 7) & 0x07) << 3));
-                block11[4] = hz;
-                block11[5] = 0x00;
+            {
+                // Official Machine mode (0x27): forceful rhythmic kickback pushing finger back & forth!
+                // Requires period >= 1 and distinct ampA/ampB (e.g. max kick vs low recoil reset).
+                block11[0] = 0x27;
+                int sPos = Math.Clamp(start, 1, 7);
+                int ePos = 9;
+                ushort mask = (ushort)((1 << sPos) | (1 << ePos));
+                byte ampA = (byte)Math.Clamp((int)str3, 2, 7);      // Strong kickback peak
+                byte ampB = (byte)Math.Clamp(str3 / 2, 1, 5);       // Distinct second pulse phase
+                block11[1] = (byte)(mask & 0xFF);
+                block11[2] = (byte)((mask >> 8) & 0x03);
+                block11[3] = (byte)((ampA & 0x07) | ((ampB & 0x07) << 3));
+                block11[4] = (byte)Math.Clamp((int)hz, 6, 40);      // Rapid mechanical kick frequency (Hz)
+                block11[5] = 2;                                // Non-zero cycle period (required for oscillation!)
                 break;
+            }
 
             case TriggerEffectPreset.Vibration:
-                // Engine / continuous hum vibration from startZone onward (Mode 0x06)
-                block11[0] = 0x06;
-                block11[1] = hz;
-                block11[2] = forceByte;
-                block11[3] = startByte;
+            {
+                // Official Multi-Zone Vibration mode (0x26): buzzes continuously across zones start..9
+                block11[0] = 0x26;
+                ushort activeZones = 0;
+                uint ampZones = 0;
+                for (int z = start; z < 10; z++)
+                {
+                    activeZones |= (ushort)(1 << z);
+                    ampZones |= (uint)str3 << (3 * z);
+                }
+                block11[1] = (byte)(activeZones & 0xFF);
+                block11[2] = (byte)((activeZones >> 8) & 0x03);
+                block11[3] = (byte)(ampZones & 0xFF);
+                block11[4] = (byte)((ampZones >> 8) & 0xFF);
+                block11[5] = (byte)((ampZones >> 16) & 0xFF);
+                block11[6] = (byte)((ampZones >> 24) & 0xFF);
+                block11[9] = hz; // Hardware vibration frequency byte for 0x26!
                 break;
+            }
         }
     }
 }
