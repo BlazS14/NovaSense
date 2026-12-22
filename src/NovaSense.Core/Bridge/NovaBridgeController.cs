@@ -23,6 +23,7 @@ public sealed record ControllerSlotSnapshot
     public int BatteryPercent { get; init; }
     public bool IsCharging { get; init; }
     public bool IsFull { get; init; }
+    public bool IsChargeFault { get; init; }
     public string EstimatedTimeRemaining { get; init; } = "";
     public bool HeadphonesPlugged { get; init; }
     public int PollingRateHz { get; init; }
@@ -55,6 +56,7 @@ public sealed record BridgeStatusSnapshot
     public int BatteryPercent { get; init; }
     public bool IsCharging { get; init; }
     public bool IsFull { get; init; }
+    public bool IsChargeFault { get; init; }
     public string EstimatedTimeRemaining { get; init; } = "";
     public bool HeadphonesPlugged { get; init; }
     public int PollingRateHz { get; init; }
@@ -367,6 +369,7 @@ public sealed class NovaBridgeController : IDisposable
             BatteryPercent = primarySnap?.BatteryPercent ?? 0,
             IsCharging = primarySnap?.IsCharging ?? false,
             IsFull = primarySnap?.IsFull ?? false,
+            IsChargeFault = primarySnap?.IsChargeFault ?? false,
             EstimatedTimeRemaining = primarySnap?.EstimatedTimeRemaining ?? "",
             HeadphonesPlugged = primarySnap?.HeadphonesPlugged ?? false,
             PollingRateHz = primarySnap?.PollingRateHz ?? 0,
@@ -468,6 +471,7 @@ public sealed class NovaBridgeController : IDisposable
         private bool _lowBatteryWarned;
         private bool _loggedFirstGameReport;
         private bool _wasNovaSenseForeground;
+        private int _lastLoggedChargeStatus = -1;
         private UsbIpServer? _usbServer;
 
         public int SlotIndex { get; }
@@ -762,6 +766,12 @@ public sealed class NovaBridgeController : IDisposable
                         continue;
 
                     Volatile.Write(ref _latestState, parsed);
+                    int chargeStatus = (parsed.BatteryRawStatusByte >> 4) & 0x0F;
+                    if (chargeStatus != _lastLoggedChargeStatus)
+                    {
+                        _lastLoggedChargeStatus = chargeStatus;
+                        NovaLog.Info($"[P{SlotIndex + 1}] Battery telemetry: {parsed.BatteryPercent}% (raw=0x{parsed.BatteryRawStatusByte:X2}, status=0x{chargeStatus:X}, level={parsed.BatteryRawLevel})");
+                    }
                     if (_initialBatteryPercent < 0 || parsed.IsCharging)
                     {
                         _initialBatteryPercent = parsed.BatteryPercent;
@@ -847,6 +857,7 @@ public sealed class NovaBridgeController : IDisposable
                 BatteryPercent = st.BatteryPercent,
                 IsCharging = st.IsCharging,
                 IsFull = st.IsBatteryFull,
+                IsChargeFault = st.IsChargeFault,
                 EstimatedTimeRemaining = eta,
                 HeadphonesPlugged = st.HeadphonesPlugged,
                 PollingRateHz = _pollingHz,
@@ -871,6 +882,7 @@ public sealed class NovaBridgeController : IDisposable
 
         private string ComputeBatteryEta(DualSenseInputState st)
         {
+            if (st.IsChargeFault) return "Check USB-C cable/charger";
             if (st.IsBatteryFull) return "Fully Charged";
             if (st.IsCharging) return "Charging via USB-C";
             if (_initialBatteryPercent > st.BatteryPercent && _initialBatteryTicks > 0)

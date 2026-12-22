@@ -77,9 +77,26 @@ public sealed class ProtocolTests
         Assert.False(st.Touch1.Active);
         Assert.Equal(65, st.BatteryPercent);
         Assert.True(st.IsCharging);
+        Assert.False(st.IsBatteryFull);
+        Assert.False(st.IsChargeFault);
         Assert.True(st.HeadphonesPlugged);
         Assert.True(st.TouchpadButton);
         Assert.True(st.MuteButton);
+
+        // Status enum 0xA / 0xB (voltage/temp fault) & 0xF (unknown) have bit 0x20 set
+        // and MUST NOT be misread as 100% Full!
+        bt[p + 52] = 0xA8; // Fault at raw level 8 (85%)
+        Assert.True(DualSenseInputState.TryParse(bt, out var fault));
+        Assert.Equal(85, fault.BatteryPercent);
+        Assert.False(fault.IsBatteryFull);
+        Assert.False(fault.IsCharging);
+        Assert.True(fault.IsChargeFault);
+
+        bt[p + 52] = 0x28; // True Full status (0x2)
+        Assert.True(DualSenseInputState.TryParse(bt, out var full));
+        Assert.Equal(100, full.BatteryPercent);
+        Assert.True(full.IsBatteryFull);
+        Assert.False(full.IsCharging);
     }
 
     [Fact]

@@ -54,9 +54,11 @@ public sealed record DualSenseInputState
     public TouchPoint Touch1 { get; init; } = new(false, 0, 0, 0);
 
     public int BatteryRawLevel { get; init; }
+    public byte BatteryRawStatusByte { get; init; }
     public int BatteryPercent { get; init; }
     public bool IsCharging { get; init; }
     public bool IsBatteryFull { get; init; }
+    public bool IsChargeFault { get; init; }
     public bool HeadphonesPlugged { get; init; }
 
     public bool HasAnyUserActivity()
@@ -105,9 +107,11 @@ public sealed record DualSenseInputState
         var t1 = ParseTouch(report.Slice(p + 36, 4));
 
         byte batByte = report[p + 52];
-        int rawLevel = batByte & 0x0F; // 0..10
-        bool isCharging = (batByte & 0x10) != 0;
-        bool isFull = (batByte & 0x20) != 0;
+        int rawLevel = batByte & 0x0F;            // 0..10 capacity bucket
+        int chargeStatus = (batByte >> 4) & 0x0F; // 4-bit enum: 0=discharging, 1=charging, 2=full, A/B=voltage/temp fault
+        bool isCharging = chargeStatus == 0x1;
+        bool isFull = chargeStatus == 0x2;
+        bool isChargeFault = chargeStatus is 0xA or 0xB;
         int percent = isFull
             ? 100
             : Math.Clamp(rawLevel * 10 + 5, 0, 100);
@@ -149,9 +153,11 @@ public sealed record DualSenseInputState
             Touch0 = t0,
             Touch1 = t1,
             BatteryRawLevel = rawLevel,
+            BatteryRawStatusByte = batByte,
             BatteryPercent = percent,
             IsCharging = isCharging,
             IsBatteryFull = isFull,
+            IsChargeFault = isChargeFault,
             HeadphonesPlugged = headphonesPlugged
         };
         return true;
