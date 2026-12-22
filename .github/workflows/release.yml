@@ -34,7 +34,7 @@ jobs:
       - name: Run unit tests
         run: dotnet test NovaSense.sln -c Release
 
-      - name: Publish portable & standalone packages
+      - name: Publish release package
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -44,17 +44,12 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path release | Out-Null
 
-          # 1. Lightweight framework-dependent package (requires .NET 8 Desktop Runtime, installed by setup-drivers.ps1)
+          # Lightweight framework-dependent portable package (~1 MB; setup-drivers.ps1 installs .NET 8 Desktop Runtime + drivers)
           dotnet publish src/NovaSense.App/NovaSense.App.csproj -c Release -r win-x64 --no-self-contained -o stage-portable
           Copy-Item setup-drivers.ps1, README.md stage-portable/ -Force
           Compress-Archive -Path stage-portable/* -DestinationPath "release/NovaSense-$tag-win-x64.zip" -Force
 
-          # 2. Standalone self-contained package (zero .NET install required)
-          dotnet publish src/NovaSense.App/NovaSense.App.csproj -c Release -r win-x64 --self-contained -o stage-standalone
-          Copy-Item setup-drivers.ps1, README.md stage-standalone/ -Force
-          Compress-Archive -Path stage-standalone/* -DestinationPath "release/NovaSense-$tag-win-x64-standalone.zip" -Force
-
-          # 3. SHA-256 Checksums
+          # SHA-256 Checksums
           Get-ChildItem release/*.zip | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLowerInvariant()
             "$h  $($_.Name)"
@@ -75,23 +70,20 @@ jobs:
           Unlocks wired-only **DualSense & DualSense Edge** features (**48 kHz HD Haptics**, **Adaptive Triggers**, and **Controller Speaker**) wirelessly over Bluetooth on Windows 10/11 (x64).
 
           ### Highlights
+          - **Automatic First-Launch Driver Setup** — Detects missing ``usbip-win2`` or ``HidHide`` drivers at startup and installs the official signed upstream releases with one click
           - **Up to 5 Simultaneous Wireless DualSense Pads** with automatic compact ``0x33`` Bluetooth haptics bandwidth mode (62% less airtime for 3–5 pads) & staggered phase scheduling
           - **Live Battery ``%`` System Tray Icon**, runtime ETA, idle Bluetooth auto-sleep, and quick ``PS + Options`` (1.5s) power-off
           - **Lightbar & Player-LED Studio** with hardware LED gamma calibration, Audio/Haptics Reactive mode, Player Slot Colors, firmware-safe symmetrical 5-LED Battery Bar, and **Yield to Game**
-          - **Adaptive Trigger Studio** (``Off``, ``HairTrigger``, ``Rigid``, ``Weapon``, ``Bow``, ``MachineGun`` ``0x27``, ``Vibration`` ``0x26``) + **Yield to Game**
-          - **Laptop Touchpad-to-Mouse** & **6-Axis Gyro-to-Mouse** aiming
+          - **Adaptive Trigger Studio** (``Off``, ``HairTrigger``, ``Rigid``, ``Weapon``, ``Bow``, ``MachineGun`` ``0x27``, ``Vibration`` ``0x26``) with latched native game passthrough & live foreground preview
+          - **Laptop Touchpad-to-Mouse** & **6-Axis Gyro Aiming** (**Right-Stick** mode for all controller games with gravity-aligned yaw & stick anti-deadzone, plus **Mouse** mode for desktop & raw-mouse FPS)
           - **DualSense Mute Button Modes**: Toggle Windows Mic, Push-to-Talk (Windows Mic), Push-to-Mute, or Push-to-Talk Key (``F13``/``F14``/``V``/``T``/``RightCtrl``)
           - **Customizable Couch Window Keybinds** (defaults: ``PS + L1`` Alt+Tab, ``PS + R1`` Win+D Desktop, ``PS + Square`` hold 1s Alt+F4, ``PS + Circle`` Esc, ``PS + Triangle`` Win+Tab, plus bindable Toggle Gyro/Trackpad Mouse)
           - **Live Diagnostics Bench** with raw vs. shaped stick deadzone/curve graphs, trigger test bench, 2-finger touchpad XY, and Driver Health checker
 
-          ### Which download should I pick?
-          - **``NovaSense-$tag-win-x64.zip``** *(recommended, ~3 MB)* — Lightweight portable build (run ``setup-drivers.ps1`` once to install ``usbip-win2``, ``HidHide``, and ``.NET 8 Desktop Runtime``).
-          - **``NovaSense-$tag-win-x64-standalone.zip``** — Includes ``.NET 8`` bundled (still run ``setup-drivers.ps1`` once on a new PC for ``usbip-win2`` + ``HidHide``).
-
-          ### Quick Start
-          1. Extract the zip anywhere you want ``NovaSense`` to live.
-          2. On a new PC, right-click **``setup-drivers.ps1``** → **Run with PowerShell** (installs official ``usbip-win2`` + ``HidHide`` drivers) and restart Windows once.
-          3. Pair your DualSense over Bluetooth, launch **``NovaSense.exe``**, and press the PS button!
+          ### Download & Quick Start
+          1. Download and extract **``NovaSense-$tag-win-x64.zip``** (~1 MB).
+          2. On a brand-new PC, launch **``NovaSense.exe``** (it offers to auto-install missing drivers on first launch), or run **``setup-drivers.ps1``** once to install ``usbip-win2``, ``HidHide``, and ``.NET 8 Desktop Runtime``.
+          3. Restart Windows once after installing drivers, pair your DualSense over Bluetooth, launch **``NovaSense.exe``**, and press the PS button!
           "@
 
           $notesFile = "release/RELEASE_NOTES.md"

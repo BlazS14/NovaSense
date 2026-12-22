@@ -28,7 +28,7 @@ Windows and games see real **High-Speed (480 Mbps) wired USB DualSense** control
   - Per-stick **Deadzone**, **Anti-Deadzone**, and **Response Curves** (*Linear*, *Precision*, *Dynamic*).
 - **Laptop Touchpad-to-Mouse & 6-Axis Gyro Aiming**
   - 1-finger cursor acceleration, tap-to-click, double-tap-and-hold drag, 2-finger tap right-click, 2-finger smooth vertical/horizontal scrolling, physical right-zone right-click, and **`Mute + Touchpad Click`** toggle chord.
-  - Smooth sub-pixel **Gyro-to-Mouse** aiming activated via *Hold L2*, *Touch Touchpad*, *Hold Mute*, or *Always On*.
+  - Smooth **6-Axis Gyro Aiming** with **Right-Stick** mode (gravity-aligned yaw + stick anti-deadzone — works in 100% of controller games with zero mouse/gamepad conflicts) and **Mouse** mode, activated via *Hold L2*, *Touch Touchpad*, *Hold Mute*, or *Always On*.
 - **Shortcuts, Idle Auto-Sleep, Window Control & Push-to-Talk**
   - **Bluetooth Idle Auto-Sleep** (`5–60 min`) and **`PS + Options` (hold 1.5s)** instant Bluetooth power-off (`IOCTL_BTH_DISCONNECT_DEVICE`).
   - **DualSense Mute Button Modes**: *Toggle Windows Mic*, *Push-to-Talk (Windows Mic)*, *Push-to-Mute (Windows Mic)*, or *Push-to-Talk Key* (`F13`/`F14`/`V`/`T`/`RightCtrl`) synced with the orange Mute LED.
@@ -60,11 +60,6 @@ Then:
 ```powershell
 .\build.ps1
 .\dist\NovaSense\NovaSense.exe
-```
-
-For a self-contained folder that includes the .NET 8 runtime:
-```powershell
-.\build.ps1 -SelfContained
 ```
 
 Run unit tests only:

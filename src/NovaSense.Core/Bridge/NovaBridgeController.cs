@@ -38,6 +38,9 @@ public sealed record ControllerSlotSnapshot
     public float HapticsPeakRight { get; init; }
     public float SpeakerPeakLeft { get; init; }
     public float SpeakerPeakRight { get; init; }
+    public string ActiveTriggerSource { get; init; } = "Standby (Off)";
+    public double GyroOutputStickX { get; init; }
+    public double GyroOutputStickY { get; init; }
     public DualSenseInputState? LiveInput { get; init; }
 }
 
@@ -79,6 +82,9 @@ public sealed record BridgeStatusSnapshot
     public float HapticsPeakRight { get; init; }
     public float SpeakerPeakLeft { get; init; }
     public float SpeakerPeakRight { get; init; }
+    public string ActiveTriggerSource { get; init; } = "Standby (Off)";
+    public double GyroOutputStickX { get; init; }
+    public double GyroOutputStickY { get; init; }
     public DualSenseInputState? LiveInput { get; init; }
     public IReadOnlyList<ControllerSlotSnapshot> Slots { get; init; } = [];
 }
@@ -390,6 +396,9 @@ public sealed class NovaBridgeController : IDisposable
             HapticsPeakRight = primarySnap?.HapticsPeakRight ?? 0f,
             SpeakerPeakLeft = primarySnap?.SpeakerPeakLeft ?? 0f,
             SpeakerPeakRight = primarySnap?.SpeakerPeakRight ?? 0f,
+            ActiveTriggerSource = primarySnap?.ActiveTriggerSource ?? "Standby (Off)",
+            GyroOutputStickX = primarySnap?.GyroOutputStickX ?? 0.0,
+            GyroOutputStickY = primarySnap?.GyroOutputStickY ?? 0.0,
             LiveInput = primarySnap?.LiveInput,
             Slots = slotSnaps
         };
@@ -457,6 +466,8 @@ public sealed class NovaBridgeController : IDisposable
         private int _initialBatteryPercent = -1;
         private long _initialBatteryTicks;
         private bool _lowBatteryWarned;
+        private bool _loggedFirstGameReport;
+        private bool _wasNovaSenseForeground;
         private UsbIpServer? _usbServer;
 
         public int SlotIndex { get; }
@@ -523,7 +534,7 @@ public sealed class NovaBridgeController : IDisposable
 
         public void TriggerTestPulse()
         {
-            _triggers.TriggerTestPulse(1800);
+            _triggers.TriggerTestPulse(5000);
             _stateDirty = true;
         }
 
@@ -552,17 +563,28 @@ public sealed class NovaBridgeController : IDisposable
             _usbServer = new UsbIpServer(tcpPort, _bt.ProductId, _owner._settings.Realtime1000Hz, _bt.CachedFeatures, SlotIndex, _bt.SerialKey);
             _usbServer.GameOutputReportReceived += raw =>
             {
-                if (raw.Length >= 48 && raw[0] == 0x02)
+                if (raw.Length >= 33 && raw[0] == 0x02)
                 {
+                    int copyBytes = Math.Min(raw.Length - 1, 47);
+                    bool logFirst = false;
+                    byte f0, f1;
                     lock (_usbPayloadLock)
                     {
-                        Array.Copy(raw, 1, _lastGameUsbPayload47, 0, 47);
-                        byte flags0 = _lastGameUsbPayload47[0];
-                        if ((flags0 & 0x03) != 0)
+                        Array.Copy(raw, 1, _lastGameUsbPayload47, 0, copyBytes);
+                        f0 = _lastGameUsbPayload47[0];
+                        f1 = _lastGameUsbPayload47[1];
+                        if ((f0 & 0x03) != 0)
                             _audio.SetLegacyRumble(_lastGameUsbPayload47[3], _lastGameUsbPayload47[2]);
                         _lightbar.ObserveGameOutputReport(_lastGameUsbPayload47);
-                        _triggers.ObserveGameOutputReport(_lastGameUsbPayload47);
+                        _triggers.ObserveGameOutputReport(_lastGameUsbPayload47, SlotIndex);
+                        if (!_loggedFirstGameReport)
+                        {
+                            _loggedFirstGameReport = true;
+                            logFirst = true;
+                        }
                     }
+                    if (logFirst)
+                        NovaLog.Info($"[P{SlotIndex + 1}] Received first game USB 0x02 output report ({raw.Length}B, flags0=0x{f0:X2}, flags1=0x{f1:X2}).");
                     _stateDirty = true;
                 }
             };
@@ -646,6 +668,16 @@ public sealed class NovaBridgeController : IDisposable
                     bool useCompact33 = preferCompact33 && !speakerActive;
                     _usingCompact33 = useCompact33;
 
+                    bool isNovaSenseForeground = string.Equals(
+                        _owner._profiles.CurrentForegroundProcess,
+                        "novasense",
+                        StringComparison.OrdinalIgnoreCase);
+                    if (isNovaSenseForeground != _wasNovaSenseForeground)
+                    {
+                        _wasNovaSenseForeground = isNovaSenseForeground;
+                        _stateDirty = true;
+                    }
+
                     bool animatedLight = eff.LightbarMode is LightbarMode.Breathing or LightbarMode.Rainbow
                         or LightbarMode.BatteryGradient or LightbarMode.AudioReactive;
                     int lightInterval = eff.LightbarMode == LightbarMode.AudioReactive ? 40 : animatedLight ? 55 : 450;
@@ -661,11 +693,12 @@ public sealed class NovaBridgeController : IDisposable
                             copy47 = (byte[])_lastGameUsbPayload47.Clone();
                         }
 
-                        _triggers.ApplyToPayload(copy47, eff);
+                        _triggers.ApplyToPayload(copy47, eff, forcePreview: isNovaSenseForeground);
                         var snapState = Volatile.Read(ref _latestState);
                         var light = _lightbar.Compute(
                             eff, snapState.BatteryPercent, snapState.IsCharging,
-                            playerSlotIndex: SlotIndex, audioEnergy: _audio.CombinedEnergy);
+                            playerSlotIndex: SlotIndex, audioEnergy: _audio.CombinedEnergy,
+                            forcePreview: isNovaSenseForeground);
 
                         _activeR = light.R;
                         _activeG = light.G;
@@ -739,14 +772,18 @@ public sealed class NovaBridgeController : IDisposable
                     long now = Environment.TickCount64;
                     var eff = _owner._profiles.ResolveEffectiveSettings(_owner._settings, now);
 
-                    // Desktop mouse/gyro/shortcuts run for the currently selected slot (or Player 1) so 5 players don't fight over one cursor.
+                    // Desktop mouse/shortcuts run for the active desktop slot; RightStick gyro runs directly into this pad's USB HID stream!
                     bool controlsDesktop = SlotIndex == _owner._selectedSlotIndex || _owner.ConnectedSlotCount() == 1;
                     bool maskTouch = false;
                     if (controlsDesktop)
                     {
                         bool mouseActive = _touchpad.Process(parsed, eff, now);
                         maskTouch = mouseActive && eff.SuppressTouchpadInGames;
-                        _gyro.Process(parsed, eff);
+                    }
+
+                    if (controlsDesktop || eff.GyroOutputMode == GyroOutputMode.RightStick)
+                    {
+                        _gyro.Process(parsed, eff, now);
                     }
 
                     // Idle auto-sleep & power-off chord run independently per pad; media/mic shortcuts only on active desktop controller
@@ -758,7 +795,9 @@ public sealed class NovaBridgeController : IDisposable
                         SyncWindowsMicMute = false
                     }, now);
 
-                    if (DualSenseInputState.TranslateBtToUsb01(readBuf.AsSpan(0, n), usbBuf, maskTouch, eff) == 64)
+                    if (DualSenseInputState.TranslateBtToUsb01(
+                        readBuf.AsSpan(0, n), usbBuf, maskTouch, eff,
+                        _gyro.OutputStickX, _gyro.OutputStickY) == 64)
                     {
                         _usbServer.PushInputReport(usbBuf);
                     }
@@ -823,6 +862,9 @@ public sealed class NovaBridgeController : IDisposable
                 HapticsPeakRight = _audio.HapticsPeakRight,
                 SpeakerPeakLeft = _audio.SpeakerPeakLeft,
                 SpeakerPeakRight = _audio.SpeakerPeakRight,
+                ActiveTriggerSource = _triggers.ActiveSourceLabel,
+                GyroOutputStickX = _gyro.OutputStickX,
+                GyroOutputStickY = _gyro.OutputStickY,
                 LiveInput = st
             };
         }

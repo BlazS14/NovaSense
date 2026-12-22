@@ -4,8 +4,12 @@ using NovaSense.Core.Protocol;
 namespace NovaSense.Core.Features;
 
 /// <summary>
-/// Maps DualSense 6-axis IMU (Yaw/Pitch gyro) to smooth sub-pixel desktop / aiming mouse movement
-/// with configurable activation triggers (Hold L2, Touch Touchpad, Hold Mute, or Always On).
+/// Maps DualSense 6-axis IMU (gyro + gravity-aligned player-space yaw) to either:
+/// - Virtual DualSense Right Stick (<see cref="GyroOutputMode.RightStick"/>): injected directly into
+///   the virtual USB HID report with circular anti-deadzone so it works in 100% of controller games
+///   without mouse/gamepad conflicts, HUD flickering, or Windows UIPI restrictions.
+/// - Windows Mouse (<see cref="GyroOutputMode.Mouse"/>): dt-normalized sub-pixel relative cursor motion
+///   for desktop navigation and raw-mouse FPS aiming.
 /// </summary>
 public sealed class GyroMouseEngine
 {
@@ -14,6 +18,7 @@ public sealed class GyroMouseEngine
     private double _smoothY;
     private double _fracX;
     private double _fracY;
+    private long _lastTickMs;
     private bool _wasActive;
 
     public GyroMouseEngine(IMouseInjector? mouseInjector = null)
@@ -23,7 +28,17 @@ public sealed class GyroMouseEngine
 
     public bool IsCurrentlyActive { get; private set; }
 
-    public bool Process(DualSenseInputState input, NovaSettings settings)
+    /// <summary>
+    /// Normalized right-stick X offset (-1..+1) produced when <see cref="GyroOutputMode.RightStick"/> is active.
+    /// </summary>
+    public double OutputStickX { get; private set; }
+
+    /// <summary>
+    /// Normalized right-stick Y offset (-1..+1) produced when <see cref="GyroOutputMode.RightStick"/> is active.
+    /// </summary>
+    public double OutputStickY { get; private set; }
+
+    public bool Process(DualSenseInputState input, NovaSettings settings, long? nowMs = null)
     {
         if (!settings.GyroMouseEnabled)
         {
@@ -46,20 +61,47 @@ public sealed class GyroMouseEngine
             return false;
         }
 
+        long ts = nowMs ?? Environment.TickCount64;
         if (!_wasActive)
         {
             _smoothX = 0;
             _smoothY = 0;
             _fracX = 0;
             _fracY = 0;
+            _lastTickMs = ts;
             _wasActive = true;
         }
 
+        double dtMs = Math.Clamp(ts - _lastTickMs, 1.0, 25.0);
+        _lastTickMs = ts;
+
         IsCurrentlyActive = true;
 
-        // DualSense gyro axes: GyroY = horizontal yaw (left positive -> negate for right+), GyroX = vertical pitch (up positive -> negate for down+).
-        double rawX = -input.GyroY;
-        double rawY = -input.GyroX;
+        // DualSense right-handed IMU frame: +X right, +Y up out of touchpad, +Z toward player.
+        // Turning right around world UP equals -(Gyro · normalize(Accel)) at any hand tilt angle!
+        double rawX;
+        if (settings.GyroWorldSpaceYaw)
+        {
+            double ax = input.AccelX;
+            double ay = input.AccelY;
+            double az = input.AccelZ;
+            double aMag = Math.Sqrt(ax * ax + ay * ay + az * az);
+            if (aMag > 500.0)
+            {
+                double inv = 1.0 / aMag;
+                rawX = -(input.GyroX * ax * inv + input.GyroY * ay * inv + input.GyroZ * az * inv);
+            }
+            else
+            {
+                rawX = -input.GyroY;
+            }
+        }
+        else
+        {
+            rawX = -input.GyroY;
+        }
+
+        double rawY = -input.GyroX; // Pitch up (+GyroX) -> aim up (negative Y)
 
         double dz = settings.GyroDeadzone;
         double mag = Math.Sqrt(rawX * rawX + rawY * rawY);
@@ -76,20 +118,52 @@ public sealed class GyroMouseEngine
         }
 
         double alpha = 1.0 - Math.Clamp(settings.GyroSmoothing, 0.0, 0.85);
-        _smoothX = _smoothX + alpha * (rawX - _smoothX);
-        _smoothY = _smoothY + alpha * (rawY - _smoothY);
+        _smoothX += alpha * (rawX - _smoothX);
+        _smoothY += alpha * (rawY - _smoothY);
 
-        const double baseScale = 0.0085;
-        _fracX += _smoothX * baseScale * settings.GyroSensitivityX;
-        _fracY += _smoothY * baseScale * settings.GyroSensitivityY;
-
-        int mx = (int)Math.Truncate(_fracX);
-        int my = (int)Math.Truncate(_fracY);
-        if (mx != 0 || my != 0)
+        if (settings.GyroOutputMode == GyroOutputMode.RightStick)
         {
-            _fracX -= mx;
-            _fracY -= my;
-            _mouse.Move(mx, my);
+            // Map DualSense angular velocity (~16.4 LSB per deg/s) to right-stick deflection [-1..+1].
+            // At 1.0x sensitivity, ~90 deg/s wrist turn saturates full stick deflection.
+            const double stickScale = 1.0 / 1450.0;
+            double sx = _smoothX * stickScale * settings.GyroSensitivityX;
+            double sy = _smoothY * stickScale * settings.GyroSensitivityY;
+            double sMag = Math.Sqrt(sx * sx + sy * sy);
+
+            if (sMag > 0.002)
+            {
+                double adz = Math.Clamp(settings.GyroStickAntiDeadzone, 0.0, 0.40);
+                double clampedMag = Math.Min(1.0, sMag);
+                double boostedMag = adz + clampedMag * (1.0 - adz);
+                double factor = boostedMag / sMag;
+                OutputStickX = Math.Clamp(sx * factor, -1.0, 1.0);
+                OutputStickY = Math.Clamp(sy * factor, -1.0, 1.0);
+            }
+            else
+            {
+                OutputStickX = 0;
+                OutputStickY = 0;
+            }
+        }
+        else
+        {
+            OutputStickX = 0;
+            OutputStickY = 0;
+
+            // Normalize relative mouse pixels to 250 Hz nominal cadence (4 ms/report)
+            const double baseScale = 0.0085;
+            double dtFactor = nowMs.HasValue ? (dtMs / 4.0) : 1.0;
+            _fracX += _smoothX * baseScale * settings.GyroSensitivityX * dtFactor;
+            _fracY += _smoothY * baseScale * settings.GyroSensitivityY * dtFactor;
+
+            int mx = (int)Math.Truncate(_fracX);
+            int my = (int)Math.Truncate(_fracY);
+            if (mx != 0 || my != 0)
+            {
+                _fracX -= mx;
+                _fracY -= my;
+                _mouse.Move(mx, my);
+            }
         }
 
         return true;
@@ -99,6 +173,8 @@ public sealed class GyroMouseEngine
     {
         _wasActive = false;
         IsCurrentlyActive = false;
+        OutputStickX = 0;
+        OutputStickY = 0;
         _smoothX = 0;
         _smoothY = 0;
         _fracX = 0;

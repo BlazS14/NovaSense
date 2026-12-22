@@ -53,6 +53,12 @@ public enum GyroActivationMode
     AlwaysOn
 }
 
+public enum GyroOutputMode
+{
+    RightStick,
+    Mouse
+}
+
 public enum MicMuteLedStyle
 {
     SolidWhenMuted,
@@ -214,13 +220,16 @@ public sealed class NovaSettings
     public double CursorSensitivity { get; set; } = 1.35; // 0.2..4.0
     public double ScrollSensitivity { get; set; } = 0.55; // 0.1..2.5
 
-    // Gyro-to-Mouse Aiming
+    // Gyro Aiming (Right Stick for all controller games, or Mouse for desktop / FPS)
     public bool GyroMouseEnabled { get; set; } = false;
+    public GyroOutputMode GyroOutputMode { get; set; } = GyroOutputMode.RightStick;
     public GyroActivationMode GyroActivation { get; set; } = GyroActivationMode.HoldL2;
-    public double GyroSensitivityX { get; set; } = 1.4; // 0.2..5.0
-    public double GyroSensitivityY { get; set; } = 1.1; // 0.2..5.0
-    public double GyroDeadzone { get; set; } = 12.0;    // raw IMU units
-    public double GyroSmoothing { get; set; } = 0.35;   // 0..0.85
+    public double GyroSensitivityX { get; set; } = 1.4;       // 0.2..5.0
+    public double GyroSensitivityY { get; set; } = 1.1;       // 0.2..5.0
+    public double GyroDeadzone { get; set; } = 12.0;          // raw IMU units
+    public double GyroSmoothing { get; set; } = 0.35;         // 0..0.85
+    public double GyroStickAntiDeadzone { get; set; } = 0.18; // 0..0.40 (overcomes games' internal stick deadzones)
+    public bool GyroWorldSpaceYaw { get; set; } = true;       // gravity-aligned horizontal turning at any tilt angle
 
     // Shortcuts, Power & Windows Mic Sync
     public int IdleAutoOffMinutes { get; set; } = 15; // 0 = Disabled, 5..60
@@ -326,6 +335,7 @@ public sealed class NovaSettings
         GyroSensitivityY = Math.Clamp(GyroSensitivityY, 0.2, 5.0);
         GyroDeadzone = Math.Clamp(GyroDeadzone, 0.0, 80.0);
         GyroSmoothing = Math.Clamp(GyroSmoothing, 0.0, 0.85);
+        GyroStickAntiDeadzone = Math.Clamp(GyroStickAntiDeadzone, 0.0, 0.40);
         IdleAutoOffMinutes = Math.Clamp(IdleAutoOffMinutes, 0, 120);
         Profiles ??= [];
         Keybinds ??= CreateDefaultKeybinds();

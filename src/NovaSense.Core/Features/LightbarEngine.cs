@@ -86,7 +86,8 @@ public sealed class LightbarEngine
         bool isCharging,
         double? elapsedSecondsOverride = null,
         int playerSlotIndex = 0,
-        float audioEnergy = 0f)
+        float audioEnergy = 0f,
+        bool forcePreview = false)
     {
         long now = Environment.TickCount64;
         double t = elapsedSecondsOverride ?? (DateTime.UtcNow - _epoch).TotalSeconds;
@@ -99,8 +100,8 @@ public sealed class LightbarEngine
                 return new LightOutput(_flashR, _flashG, _flashB, computedLeds, true);
             }
 
-            // If YieldToGameLightbar is active and a game/mod updated the lightbar within the last 4 seconds, pass it through!
-            if (settings.YieldToGameLightbar && _gameSetColor && (now - _lastGameLightTicks) < 4000)
+            // If YieldToGameLightbar is active and a game/mod updated the lightbar recently (and NovaSense isn't in foreground preview), pass it through!
+            if (!forcePreview && settings.YieldToGameLightbar && _gameSetColor && (now - _lastGameLightTicks) < 15000)
             {
                 byte pMask = _gameSetPlayer ? _gamePlayerLed : computedLeds;
                 return new LightOutput(_gameR, _gameG, _gameB, pMask, false);

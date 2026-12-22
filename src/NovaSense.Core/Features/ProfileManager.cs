@@ -24,16 +24,18 @@ public sealed class ProfileManager
 
     public NovaSettings ResolveEffectiveSettings(NovaSettings baseSettings, long nowTicks)
     {
+        // Always refresh foreground process every 250ms so NovaSense foreground preview works
+        // even when per-app auto-profiles are disabled or empty.
+        if (nowTicks - _lastPollTicks >= 250)
+        {
+            _lastPollTicks = nowTicks;
+            _currentProcess = (_getForegroundProcess() ?? string.Empty).Trim().ToLowerInvariant();
+        }
+
         if (!baseSettings.EnableAutoProfiles || baseSettings.Profiles.Count == 0)
         {
             _activeProfileName = "Default";
             return baseSettings;
-        }
-
-        if (nowTicks - _lastPollTicks >= 500)
-        {
-            _lastPollTicks = nowTicks;
-            _currentProcess = (_getForegroundProcess() ?? string.Empty).Trim().ToLowerInvariant();
         }
 
         if (string.IsNullOrEmpty(_currentProcess))

@@ -174,7 +174,9 @@ public sealed record DualSenseInputState
         ReadOnlySpan<byte> btReport,
         Span<byte> usbOut,
         bool maskTouchpad,
-        NovaSettings? shapingSettings = null)
+        NovaSettings? shapingSettings = null,
+        double gyroStickX = 0.0,
+        double gyroStickY = 0.0)
     {
         if (usbOut.Length < 64)
             throw new ArgumentException("USB input buffer must be at least 64 bytes.", nameof(usbOut));
@@ -208,6 +210,15 @@ public sealed record DualSenseInputState
                 shapingSettings.RightStickDeadzone,
                 shapingSettings.RightStickAntiDeadzone,
                 shapingSettings.RightStickCurve);
+        }
+
+        if (gyroStickX != 0.0 || gyroStickY != 0.0)
+        {
+            // Blend gyro aiming additively onto the virtual DualSense Right Stick
+            double rx = (usbOut[3] - 128.0) / 127.5 + gyroStickX;
+            double ry = (usbOut[4] - 128.0) / 127.5 + gyroStickY;
+            usbOut[3] = (byte)Math.Clamp((int)Math.Round(128.0 + Math.Clamp(rx, -1.0, 1.0) * 127.5), 0, 255);
+            usbOut[4] = (byte)Math.Clamp((int)Math.Round(128.0 + Math.Clamp(ry, -1.0, 1.0) * 127.5), 0, 255);
         }
 
         if (maskTouchpad)

@@ -1,4 +1,5 @@
 using NovaSense.Core.Config;
+using NovaSense.Core.Logging;
 
 namespace NovaSense.Core.Protocol;
 
@@ -8,25 +9,44 @@ namespace NovaSense.Core.Protocol;
 /// - 0x05 = Off (explicitly releases latched motor tension!)
 /// - 0x21 = Feedback / Rigid continuous resistance across zones
 /// - 0x22 = Bow (progressive tension + crisp snapback)
-/// - 0x25 = Weapon / HairTrigger (tactile wall + sharp snap break)
+/// - 0x25 = Weapon / HairTrigger (tactile wall + sharp snap break; start >= 2)
 /// - 0x26 = Vibration (continuous multi-zone high-frequency rumble)
 /// - 0x27 = Machine / MachineGun (rhythmic mechanical kickback pushing your finger back!)
+///
+/// Faithfully preserves latched native game triggers:
+/// - Treats game opcode 0x00 as hardware NO-OP (never clears latched game trigger!)
+/// - Keeps latched game triggers alive while the game is active (no 4-second wipeout!)
+/// - Automatically switches to live NovaSense preview while NovaSense is the foreground window
+///   or during Test Pulse, then restores the game's triggers when returning to the game.
 /// </summary>
 public sealed class DualSenseTriggers
 {
     public const int TriggerBlockLength = 11;
+    private const long GameIdleTimeoutMs = 30_000;
 
     private readonly object _lock = new();
-    private long _lastGameLeftTicks;
-    private long _lastGameRightTicks;
+    private long _lastAnyGameReportTicks;
     private readonly byte[] _lastGameLeft = new byte[TriggerBlockLength];
     private readonly byte[] _lastGameRight = new byte[TriggerBlockLength];
     private bool _gameLeftActive;
     private bool _gameRightActive;
+    private bool _gameLeftPendingOff;
+    private bool _gameRightPendingOff;
+
+    private bool _novaLeftWasActive;
+    private bool _novaRightWasActive;
+    private byte _lastLoggedGameL;
+    private byte _lastLoggedGameR;
 
     private long _testPulseUntilTicks;
+    private string _activeSourceLabel = "Idle";
 
-    public void TriggerTestPulse(int durationMs = 2000)
+    public string ActiveSourceLabel
+    {
+        get { lock (_lock) return _activeSourceLabel; }
+    }
+
+    public void TriggerTestPulse(int durationMs = 5000)
     {
         lock (_lock)
         {
@@ -34,67 +54,87 @@ public sealed class DualSenseTriggers
         }
     }
 
-    public void ObserveGameOutputReport(ReadOnlySpan<byte> usbPayload47)
+    public void ObserveGameOutputReport(ReadOnlySpan<byte> usbPayload47, int slotIndex = 0)
     {
         if (usbPayload47.Length < 32)
             return;
 
+        long now = Environment.TickCount64;
         byte flags0 = usbPayload47[0];
         bool hasRight = (flags0 & 0x04) != 0;
         bool hasLeft = (flags0 & 0x08) != 0;
-        if (!hasRight && !hasLeft)
-            return;
 
-        long now = Environment.TickCount64;
+        byte logL = 0, logR = 0;
+        bool shouldLog = false;
+
         lock (_lock)
         {
+            _lastAnyGameReportTicks = now;
+
             if (hasRight)
             {
                 var rSlice = usbPayload47.Slice(10, TriggerBlockLength);
-                rSlice.CopyTo(_lastGameRight);
-                _gameRightActive = rSlice[0] is not (0x00 or 0x05);
-                if (_gameRightActive)
-                    _lastGameRightTicks = now;
+                byte mode = rSlice[0];
+                if (mode == 0x05)
+                {
+                    // Explicit hardware Off from the game
+                    _gameRightActive = false;
+                    _gameRightPendingOff = true;
+                    rSlice.CopyTo(_lastGameRight);
+                }
+                else if (mode != 0x00)
+                {
+                    // Active game trigger effect (0x01, 0x02, 0x06, 0x21..0x27, 0xFC, etc.)
+                    // NOTE: 0x00 is hardware NO-OP — intentionally ignored so rumble/LED packets
+                    // with flags0=0xFF and zeroed trigger blocks never kill latched game triggers!
+                    _gameRightActive = true;
+                    _gameRightPendingOff = false;
+                    rSlice.CopyTo(_lastGameRight);
+                }
             }
+
             if (hasLeft)
             {
                 var lSlice = usbPayload47.Slice(21, TriggerBlockLength);
-                lSlice.CopyTo(_lastGameLeft);
-                _gameLeftActive = lSlice[0] is not (0x00 or 0x05);
-                if (_gameLeftActive)
-                    _lastGameLeftTicks = now;
+                byte mode = lSlice[0];
+                if (mode == 0x05)
+                {
+                    _gameLeftActive = false;
+                    _gameLeftPendingOff = true;
+                    lSlice.CopyTo(_lastGameLeft);
+                }
+                else if (mode != 0x00)
+                {
+                    _gameLeftActive = true;
+                    _gameLeftPendingOff = false;
+                    lSlice.CopyTo(_lastGameLeft);
+                }
             }
+
+            byte curL = _gameLeftActive ? _lastGameLeft[0] : (byte)0x05;
+            byte curR = _gameRightActive ? _lastGameRight[0] : (byte)0x05;
+            if ((hasLeft || hasRight) && (curL != _lastLoggedGameL || curR != _lastLoggedGameR))
+            {
+                _lastLoggedGameL = curL;
+                _lastLoggedGameR = curR;
+                logL = curL;
+                logR = curR;
+                shouldLog = true;
+            }
+        }
+
+        if (shouldLog)
+        {
+            NovaLog.Info($"[P{slotIndex + 1}] Game adaptive triggers updated (L2=0x{logL:X2}, R2=0x{logR:X2})");
         }
     }
 
-    public void ApplyToPayload(Span<byte> payload47, NovaSettings settings)
+    public void ApplyToPayload(Span<byte> payload47, NovaSettings settings, bool forcePreview = false)
     {
         if (payload47.Length < 32)
             return;
 
         long now = Environment.TickCount64;
-        bool testing;
-        bool yieldLeft;
-        bool yieldRight;
-
-        lock (_lock)
-        {
-            testing = now < _testPulseUntilTicks;
-            yieldLeft = !testing && settings.YieldToGameTriggers && _gameLeftActive && (now - _lastGameLeftTicks) < 4000;
-            yieldRight = !testing && settings.YieldToGameTriggers && _gameRightActive && (now - _lastGameRightTicks) < 4000;
-
-            if (yieldRight)
-            {
-                payload47[0] |= 0x04;
-                _lastGameRight.CopyTo(payload47.Slice(10, TriggerBlockLength));
-            }
-            if (yieldLeft)
-            {
-                payload47[0] |= 0x08;
-                _lastGameLeft.CopyTo(payload47.Slice(21, TriggerBlockLength));
-            }
-        }
-
         var leftPreset = settings.LeftTriggerPreset;
         var rightPreset = settings.LinkTriggers ? settings.LeftTriggerPreset : settings.RightTriggerPreset;
         int leftStart = settings.LeftTriggerStart;
@@ -102,20 +142,109 @@ public sealed class DualSenseTriggers
         int rightStart = settings.LinkTriggers ? settings.LeftTriggerStart : settings.RightTriggerStart;
         int rightStrength = settings.LinkTriggers ? settings.LeftTriggerStrength : settings.RightTriggerStrength;
 
-        // Always write R2 (including 0x05 Off) when not yielding to a game so changing to Off releases the motor!
-        if (!yieldRight)
+        bool testing;
+        bool gameStillAlive;
+        bool gameRightActive;
+        bool gameLeftActive;
+        bool gameRightPendingOff;
+        bool gameLeftPendingOff;
+        byte[] gameRightCopy = new byte[TriggerBlockLength];
+        byte[] gameLeftCopy = new byte[TriggerBlockLength];
+        bool novaLeftWasActive;
+        bool novaRightWasActive;
+
+        lock (_lock)
         {
-            payload47[0] |= 0x04;
-            var preset = (testing && rightPreset == TriggerEffectPreset.Off) ? TriggerEffectPreset.Weapon : rightPreset;
-            EncodeEffect(payload47.Slice(10, TriggerBlockLength), preset, rightStart, rightStrength, settings.TriggerVibrationHz);
+            testing = now < _testPulseUntilTicks;
+            gameStillAlive = _lastAnyGameReportTicks != 0 && (now - _lastAnyGameReportTicks) < GameIdleTimeoutMs;
+            if (!gameStillAlive)
+            {
+                _gameLeftActive = false;
+                _gameRightActive = false;
+            }
+
+            gameRightActive = _gameRightActive;
+            gameLeftActive = _gameLeftActive;
+            gameRightPendingOff = _gameRightPendingOff;
+            gameLeftPendingOff = _gameLeftPendingOff;
+            _gameRightPendingOff = false;
+            _gameLeftPendingOff = false;
+
+            Array.Copy(_lastGameRight, gameRightCopy, TriggerBlockLength);
+            Array.Copy(_lastGameLeft, gameLeftCopy, TriggerBlockLength);
+
+            novaLeftWasActive = _novaLeftWasActive;
+            novaRightWasActive = _novaRightWasActive;
         }
 
-        // Always write L2 (including 0x05 Off) when not yielding to a game so changing to Off releases the motor!
-        if (!yieldLeft)
+        bool novaOverride = testing || forcePreview || !settings.YieldToGameTriggers;
+
+        // Clear raw trigger bits first so stale/zeroed blocks from unrelated game packets never leak in.
+        payload47[0] &= unchecked((byte)~0x0C);
+
+        bool appliedGameR = false, appliedGameL = false;
+        bool appliedNovaR = false, appliedNovaL = false;
+
+        // --- RIGHT TRIGGER (R2) ---
+        if (!novaOverride && gameRightActive)
+        {
+            payload47[0] |= 0x04;
+            gameRightCopy.CopyTo(payload47.Slice(10, TriggerBlockLength));
+            appliedGameR = true;
+            novaRightWasActive = false;
+        }
+        else if (testing || rightPreset != TriggerEffectPreset.Off)
+        {
+            var preset = (testing && rightPreset == TriggerEffectPreset.Off) ? TriggerEffectPreset.Weapon : rightPreset;
+            payload47[0] |= 0x04;
+            EncodeEffect(payload47.Slice(10, TriggerBlockLength), preset, rightStart, rightStrength, settings.TriggerVibrationHz);
+            appliedNovaR = true;
+            novaRightWasActive = true;
+        }
+        else if (novaRightWasActive || gameRightPendingOff || (forcePreview && gameRightActive))
+        {
+            // Explicitly release hardware tension once when transitioning to Off (or previewing Off over a background game)
+            payload47[0] |= 0x04;
+            EncodeEffect(payload47.Slice(10, TriggerBlockLength), TriggerEffectPreset.Off, 0, 1);
+            novaRightWasActive = false;
+        }
+
+        // --- LEFT TRIGGER (L2) ---
+        if (!novaOverride && gameLeftActive)
         {
             payload47[0] |= 0x08;
+            gameLeftCopy.CopyTo(payload47.Slice(21, TriggerBlockLength));
+            appliedGameL = true;
+            novaLeftWasActive = false;
+        }
+        else if (testing || leftPreset != TriggerEffectPreset.Off)
+        {
             var preset = (testing && leftPreset == TriggerEffectPreset.Off) ? TriggerEffectPreset.Weapon : leftPreset;
+            payload47[0] |= 0x08;
             EncodeEffect(payload47.Slice(21, TriggerBlockLength), preset, leftStart, leftStrength, settings.TriggerVibrationHz);
+            appliedNovaL = true;
+            novaLeftWasActive = true;
+        }
+        else if (novaLeftWasActive || gameLeftPendingOff || (forcePreview && gameLeftActive))
+        {
+            payload47[0] |= 0x08;
+            EncodeEffect(payload47.Slice(21, TriggerBlockLength), TriggerEffectPreset.Off, 0, 1);
+            novaLeftWasActive = false;
+        }
+
+        string sourceLabel = (appliedGameL || appliedGameR)
+            ? $"Native Game (L2: 0x{(appliedGameL ? gameLeftCopy[0] : 5):X2}, R2: 0x{(appliedGameR ? gameRightCopy[0] : 5):X2})"
+            : testing
+                ? "NovaSense Test Pulse"
+                : (appliedNovaL || appliedNovaR)
+                    ? (forcePreview ? $"NovaSense Preview ({leftPreset})" : $"NovaSense ({leftPreset})")
+                    : "Standby (Off)";
+
+        lock (_lock)
+        {
+            _novaLeftWasActive = novaLeftWasActive;
+            _novaRightWasActive = novaRightWasActive;
+            _activeSourceLabel = sourceLabel;
         }
     }
 
@@ -140,12 +269,13 @@ public sealed class DualSenseTriggers
 
             case TriggerEffectPreset.HairTrigger:
             {
-                // Ultra-early tactile click-wall right near the top of pull (Weapon 0x25, zones 1..2)
+                // Earliest firmware-valid Weapon click-wall (opcode 0x25 requires start >= 2, end > start).
+                // Zones 2..3 produce an immediate, crisp micro-switch snap right at the top of trigger travel!
                 block11[0] = 0x25;
-                ushort mask = (1 << 1) | (1 << 2);
+                ushort mask = (1 << 2) | (1 << 3);
                 block11[1] = (byte)(mask & 0xFF);
                 block11[2] = (byte)((mask >> 8) & 0x03);
-                block11[3] = str3;
+                block11[3] = (byte)Math.Clamp((int)str3, 3, 7);
                 break;
             }
 
@@ -199,18 +329,17 @@ public sealed class DualSenseTriggers
             case TriggerEffectPreset.MachineGun:
             {
                 // Official Machine mode (0x27): forceful rhythmic kickback pushing finger back & forth!
-                // Requires period >= 1 and distinct ampA/ampB (e.g. max kick vs low recoil reset).
                 block11[0] = 0x27;
                 int sPos = Math.Clamp(start, 1, 7);
                 int ePos = 9;
                 ushort mask = (ushort)((1 << sPos) | (1 << ePos));
-                byte ampA = (byte)Math.Clamp((int)str3, 2, 7);      // Strong kickback peak
-                byte ampB = (byte)Math.Clamp(str3 / 2, 1, 5);       // Distinct second pulse phase
+                byte ampA = (byte)Math.Clamp((int)str3, 2, 7);
+                byte ampB = (byte)Math.Clamp(str3 / 2, 1, 5);
                 block11[1] = (byte)(mask & 0xFF);
                 block11[2] = (byte)((mask >> 8) & 0x03);
                 block11[3] = (byte)((ampA & 0x07) | ((ampB & 0x07) << 3));
-                block11[4] = (byte)Math.Clamp((int)hz, 6, 40);      // Rapid mechanical kick frequency (Hz)
-                block11[5] = 2;                                // Non-zero cycle period (required for oscillation!)
+                block11[4] = (byte)Math.Clamp((int)hz, 6, 40);
+                block11[5] = 2;
                 break;
             }
 
@@ -231,7 +360,7 @@ public sealed class DualSenseTriggers
                 block11[4] = (byte)((ampZones >> 8) & 0xFF);
                 block11[5] = (byte)((ampZones >> 16) & 0xFF);
                 block11[6] = (byte)((ampZones >> 24) & 0xFF);
-                block11[9] = hz; // Hardware vibration frequency byte for 0x26!
+                block11[9] = hz;
                 break;
             }
         }

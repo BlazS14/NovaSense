@@ -521,19 +521,34 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- 6-Axis Gyro-to-Mouse Card -->
+                        <!-- 6-Axis Gyro Aiming Card -->
                         <Border Grid.Column="2" Style="{StaticResource CardStyle}">
                             <StackPanel>
-                                <TextBlock Text="6-Axis Gyro-to-Mouse Aiming" Style="{StaticResource SectionTitle}" />
-                                <CheckBox x:Name="GyroEnabledCheck" Content="Enable Gyro-to-Mouse" FontWeight="SemiBold" Checked="OnGyroSettingChanged" Unchecked="OnGyroSettingChanged" />
-                                <TextBlock Text="Uses the DualSense 6-axis IMU for smooth precision aiming or couch pointer control." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,14" />
+                                <TextBlock Text="6-Axis Gyro Aiming" Style="{StaticResource SectionTitle}" />
+                                <CheckBox x:Name="GyroEnabledCheck" Content="Enable Gyro Aiming" FontWeight="SemiBold" Checked="OnGyroSettingChanged" Unchecked="OnGyroSettingChanged" />
+                                <TextBlock Text="RightStick injects gyro into the virtual USB right stick (works in all controller games with zero HUD flicker). Mouse sends raw desktop cursor deltas." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,12" />
 
-                                <TextBlock Text="Activation Trigger" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,5" />
-                                <ComboBox x:Name="GyroActivationCombo" SelectionChanged="OnGyroSettingChanged" Margin="0,0,0,14" />
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="10" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Output Mode" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,5" />
+                                        <ComboBox x:Name="GyroOutputCombo" SelectionChanged="OnGyroSettingChanged" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Activation Trigger" FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,5" />
+                                        <ComboBox x:Name="GyroActivationCombo" SelectionChanged="OnGyroSettingChanged" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <CheckBox x:Name="GyroWorldSpaceCheck" Content="Gravity-Aligned Yaw (natural tilt aiming)" Checked="OnGyroSettingChanged" Unchecked="OnGyroSettingChanged" Margin="0,0,0,10" />
 
                                 <Grid>
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="115" />
+                                        <ColumnDefinition Width="120" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="46" />
                                     </Grid.ColumnDefinitions>
@@ -542,23 +557,28 @@
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
 
                                     <TextBlock Grid.Row="0" Text="Yaw Speed (X)" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-                                    <Slider Grid.Row="0" Grid.Column="1" x:Name="GyroSensXSlider" Minimum="0.2" Maximum="5.0" Margin="6,5" ValueChanged="OnGyroSliderChanged" />
+                                    <Slider Grid.Row="0" Grid.Column="1" x:Name="GyroSensXSlider" Minimum="0.2" Maximum="5.0" Margin="6,4" ValueChanged="OnGyroSliderChanged" />
                                     <TextBlock Grid.Row="0" Grid.Column="2" x:Name="GyroSensXVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
 
                                     <TextBlock Grid.Row="1" Text="Pitch Speed (Y)" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-                                    <Slider Grid.Row="1" Grid.Column="1" x:Name="GyroSensYSlider" Minimum="0.2" Maximum="5.0" Margin="6,5" ValueChanged="OnGyroSliderChanged" />
+                                    <Slider Grid.Row="1" Grid.Column="1" x:Name="GyroSensYSlider" Minimum="0.2" Maximum="5.0" Margin="6,4" ValueChanged="OnGyroSliderChanged" />
                                     <TextBlock Grid.Row="1" Grid.Column="2" x:Name="GyroSensYVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
 
                                     <TextBlock Grid.Row="2" Text="Smoothing" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-                                    <Slider Grid.Row="2" Grid.Column="1" x:Name="GyroSmoothSlider" Minimum="0.0" Maximum="0.85" Margin="6,5" ValueChanged="OnGyroSliderChanged" />
+                                    <Slider Grid.Row="2" Grid.Column="1" x:Name="GyroSmoothSlider" Minimum="0.0" Maximum="0.85" Margin="6,4" ValueChanged="OnGyroSliderChanged" />
                                     <TextBlock Grid.Row="2" Grid.Column="2" x:Name="GyroSmoothVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
 
                                     <TextBlock Grid.Row="3" Text="Gyro Deadzone" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-                                    <Slider Grid.Row="3" Grid.Column="1" x:Name="GyroDzSlider" Minimum="0" Maximum="60" Margin="6,5" ValueChanged="OnGyroSliderChanged" />
+                                    <Slider Grid.Row="3" Grid.Column="1" x:Name="GyroDzSlider" Minimum="0" Maximum="60" Margin="6,4" ValueChanged="OnGyroSliderChanged" />
                                     <TextBlock Grid.Row="3" Grid.Column="2" x:Name="GyroDzVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="4" x:Name="GyroAntiDzLabel" Text="Stick Anti-DZ" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" ToolTip="Boosts small gyro tilts past games' internal right-stick deadzone (RightStick mode)" />
+                                    <Slider Grid.Row="4" Grid.Column="1" x:Name="GyroAntiDzSlider" Minimum="0.0" Maximum="0.40" Margin="6,4" ValueChanged="OnGyroSliderChanged" />
+                                    <TextBlock Grid.Row="4" Grid.Column="2" x:Name="GyroAntiDzVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -836,7 +856,14 @@
                                         <!-- Live Trigger Test Bench -->
                                         <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,0,10">
                                             <StackPanel>
-                                                <TextBlock Text="LIVE ADAPTIVE TRIGGER TEST BENCH (L2 / R2)" Style="{StaticResource MicroLabel}" Margin="0,0,0,6" />
+                                                <Grid Margin="0,0,0,6">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="LIVE ADAPTIVE TRIGGER TEST BENCH (L2 / R2)" Style="{StaticResource MicroLabel}" VerticalAlignment="Center" />
+                                                    <TextBlock Grid.Column="1" x:Name="DiagTriggerSourceText" Text="Standby (Off)" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" VerticalAlignment="Center" />
+                                                </Grid>
                                                 <Grid Margin="0,0,0,8">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*" />

@@ -148,6 +148,7 @@ public sealed class FeatureEnginesTests
         var s = new NovaSettings
         {
             GyroMouseEnabled = true,
+            GyroOutputMode = GyroOutputMode.Mouse,
             GyroActivation = GyroActivationMode.HoldL2,
             GyroSensitivityX = 2.0,
             GyroSensitivityY = 2.0,
@@ -163,6 +164,109 @@ public sealed class FeatureEnginesTests
         engine.Process(new DualSenseInputState { GyroY = -400, GyroX = -300, LeftTrigger = 200 }, s);
         Assert.True(mouse.MovedX > 0);
         Assert.True(mouse.MovedY > 0);
+    }
+
+    [Fact]
+    public void GyroMouseEngine_RightStickMode_InjectsWithAntiDeadzoneAndWorldSpaceYaw()
+    {
+        var mouse = new FakeMouse();
+        var engine = new GyroMouseEngine(mouse);
+        var s = new NovaSettings
+        {
+            GyroMouseEnabled = true,
+            GyroOutputMode = GyroOutputMode.RightStick,
+            GyroActivation = GyroActivationMode.HoldL2,
+            GyroSensitivityX = 1.4,
+            GyroSensitivityY = 1.1,
+            GyroDeadzone = 10,
+            GyroSmoothing = 0.0,
+            GyroStickAntiDeadzone = 0.20,
+            GyroWorldSpaceYaw = true
+        };
+
+        // Holding controller upright (AccelZ = -8192) and rotating right (+GyroZ) -> positive right-stick X!
+        engine.Process(new DualSenseInputState
+        {
+            LeftTrigger = 200,
+            GyroZ = 300,
+            GyroX = 0,
+            AccelX = 0,
+            AccelY = 0,
+            AccelZ = -8192
+        }, s, nowMs: 1000);
+
+        Assert.Equal(0, mouse.MovedX); // Must not inject Windows mouse in RightStick mode
+        Assert.True(engine.OutputStickX >= 0.20); // Anti-deadzone lifts small tilts past game deadzone
+
+        // Blend additively into USB 0x01 right stick byte
+        var bt = new byte[78];
+        bt[0] = 0x31;
+        bt[2 + 2] = 128; // neutral physical right stick X
+        bt[2 + 3] = 128; // neutral physical right stick Y
+        var usb = new byte[64];
+        DualSenseInputState.TranslateBtToUsb01(bt, usb, maskTouchpad: false, shapingSettings: s, engine.OutputStickX, engine.OutputStickY);
+        Assert.True(usb[3] > 153); // Clearly deflected right past 20% deadzone
+    }
+
+    [Fact]
+    public void AdaptiveTriggers_PreservesLatchedGameTriggerAcrossZeroNoOpAndForegroundPreview()
+    {
+        var triggers = new DualSenseTriggers();
+        var s = new NovaSettings
+        {
+            YieldToGameTriggers = true,
+            LinkTriggers = true,
+            LeftTriggerPreset = TriggerEffectPreset.HairTrigger,
+            RightTriggerPreset = TriggerEffectPreset.HairTrigger,
+            LeftTriggerStrength = 6
+        };
+
+        // 1. Game sets R2 to Feedback (0x21)
+        var gameSet = new byte[47];
+        gameSet[0] = 0x04;
+        gameSet[10] = 0x21;
+        gameSet[11] = 0xFC;
+        triggers.ObserveGameOutputReport(gameSet);
+
+        // 2. Game then sends a rumble/LED packet with flags0=0xFF and 0x00 trigger bytes (hardware NO-OP!)
+        var gameNoOp = new byte[47];
+        gameNoOp[0] = 0xFF;
+        gameNoOp[10] = 0x00;
+        gameNoOp[21] = 0x00;
+        triggers.ObserveGameOutputReport(gameNoOp);
+
+        // Latched game trigger MUST survive 0x00 no-op!
+        var outInGame = new byte[47];
+        triggers.ApplyToPayload(outInGame, s, forcePreview: false);
+        Assert.Equal(0x21, outInGame[10]);
+        Assert.Equal(0xFC, outInGame[11]);
+
+        // 3. User switches to NovaSense window (forcePreview=true) -> HairTrigger preview activates immediately
+        // with firmware-valid opcode 0x25 zones 2..3 (mask = 0x000C)!
+        var outPreview = new byte[47];
+        triggers.ApplyToPayload(outPreview, s, forcePreview: true);
+        Assert.Equal(0x25, outPreview[10]);
+        Assert.Equal(0x0C, outPreview[11]); // (1 << 2) | (1 << 3)
+        Assert.Equal(0x25, outPreview[21]);
+        Assert.Equal(0x0C, outPreview[22]);
+
+        // 4. User switches back to game (forcePreview=false) -> game's 0x21 resumes immediately!
+        var outBackToGame = new byte[47];
+        triggers.ApplyToPayload(outBackToGame, s, forcePreview: false);
+        Assert.Equal(0x21, outBackToGame[10]);
+
+        // 5. Game explicitly sends 0x05 (Off) -> clears game latch
+        var gameOff = new byte[47];
+        gameOff[0] = 0x04;
+        gameOff[10] = 0x05;
+        triggers.ObserveGameOutputReport(gameOff);
+
+        s.LeftTriggerPreset = TriggerEffectPreset.Off;
+        s.RightTriggerPreset = TriggerEffectPreset.Off;
+        var outReleased = new byte[47];
+        triggers.ApplyToPayload(outReleased, s, forcePreview: false);
+        Assert.Equal(0x04, outReleased[0] & 0x04);
+        Assert.Equal(0x05, outReleased[10]);
     }
 
     [Fact]

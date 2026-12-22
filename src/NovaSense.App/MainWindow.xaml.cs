@@ -54,6 +54,7 @@ public partial class MainWindow : Window
         RightCurveCombo.ItemsSource = Enum.GetValues<StickResponseCurve>();
         DiagLeftCurveCombo.ItemsSource = Enum.GetValues<StickResponseCurve>();
         DiagRightCurveCombo.ItemsSource = Enum.GetValues<StickResponseCurve>();
+        GyroOutputCombo.ItemsSource = Enum.GetValues<GyroOutputMode>();
         GyroActivationCombo.ItemsSource = Enum.GetValues<GyroActivationMode>();
         MicModeCombo.ItemsSource = Enum.GetValues<MicButtonMode>();
         PttKeyCombo.ItemsSource = Enum.GetValues<PushToTalkKeyChoice>();
@@ -181,11 +182,18 @@ public partial class MainWindow : Window
             ScrollSensVal.Text = $"{s.ScrollSensitivity:0.00}x";
 
             GyroEnabledCheck.IsChecked = s.GyroMouseEnabled;
+            GyroOutputCombo.SelectedItem = s.GyroOutputMode;
             GyroActivationCombo.SelectedItem = s.GyroActivation;
+            GyroWorldSpaceCheck.IsChecked = s.GyroWorldSpaceYaw;
             GyroSensXSlider.Value = s.GyroSensitivityX;
             GyroSensYSlider.Value = s.GyroSensitivityY;
             GyroSmoothSlider.Value = s.GyroSmoothing;
             GyroDzSlider.Value = s.GyroDeadzone;
+            GyroAntiDzSlider.Value = s.GyroStickAntiDeadzone;
+            bool isStickMode = s.GyroOutputMode == GyroOutputMode.RightStick;
+            GyroAntiDzSlider.IsEnabled = isStickMode;
+            GyroAntiDzLabel.Opacity = isStickMode ? 1.0 : 0.45;
+            GyroAntiDzVal.Opacity = isStickMode ? 1.0 : 0.45;
             UpdateGyroLabels();
 
             // Shortcuts & Power
@@ -293,9 +301,11 @@ public partial class MainWindow : Window
         RenderSlotList(snap);
 
         // Diagnostics Canvas Visualizer (only update when visible for low CPU)
-        if (PageDiagnostics.Visibility == Visibility.Visible && snap.LiveInput != null)
+        if (PageDiagnostics.Visibility == Visibility.Visible)
         {
-            UpdateDiagnosticsVisuals(snap.LiveInput);
+            DiagTriggerSourceText.Text = snap.ActiveTriggerSource;
+            if (snap.LiveInput != null)
+                UpdateDiagnosticsVisuals(snap.LiveInput, snap.GyroOutputStickX, snap.GyroOutputStickY);
         }
     }
 
@@ -361,7 +371,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdateDiagnosticsVisuals(NovaSense.Core.Protocol.DualSenseInputState input)
+    private void UpdateDiagnosticsVisuals(NovaSense.Core.Protocol.DualSenseInputState input, double gyroStickX, double gyroStickY)
     {
         var s = _bridge.Settings;
 
@@ -380,9 +390,16 @@ public partial class MainWindow : Window
         Canvas.SetLeft(LeftDzRing, (116 - lDzPx) / 2.0);
         Canvas.SetTop(LeftDzRing, (116 - lDzPx) / 2.0);
 
-        // Right stick: hollow raw dot + solid shaped dot
+        // Right stick: hollow raw dot + solid shaped dot (includes live RightStick gyro offset!)
         var (shapedRx, shapedRy) = NovaSense.Core.Protocol.DualSenseInputState.ShapeStick(
             input.RightStickX, input.RightStickY, s.RightStickDeadzone, s.RightStickAntiDeadzone, s.RightStickCurve);
+        if (gyroStickX != 0.0 || gyroStickY != 0.0)
+        {
+            double rx = (shapedRx - 128.0) / 127.5 + gyroStickX;
+            double ry = (shapedRy - 128.0) / 127.5 + gyroStickY;
+            shapedRx = (byte)Math.Clamp((int)Math.Round(128.0 + Math.Clamp(rx, -1.0, 1.0) * 127.5), 0, 255);
+            shapedRy = (byte)Math.Clamp((int)Math.Round(128.0 + Math.Clamp(ry, -1.0, 1.0) * 127.5), 0, 255);
+        }
         Canvas.SetLeft(RightRawDot, (input.RightStickX / 255.0) * 104.0);
         Canvas.SetTop(RightRawDot, (input.RightStickY / 255.0) * 104.0);
         Canvas.SetLeft(RightStickDot, (shapedRx / 255.0) * 102.0);
@@ -850,7 +867,13 @@ public partial class MainWindow : Window
         if (_loading) return;
         var s = _bridge.Settings;
         s.GyroMouseEnabled = GyroEnabledCheck.IsChecked == true;
+        if (GyroOutputCombo.SelectedItem is GyroOutputMode om) s.GyroOutputMode = om;
         if (GyroActivationCombo.SelectedItem is GyroActivationMode gm) s.GyroActivation = gm;
+        s.GyroWorldSpaceYaw = GyroWorldSpaceCheck.IsChecked == true;
+        bool isStickMode = s.GyroOutputMode == GyroOutputMode.RightStick;
+        GyroAntiDzSlider.IsEnabled = isStickMode;
+        GyroAntiDzLabel.Opacity = isStickMode ? 1.0 : 0.45;
+        GyroAntiDzVal.Opacity = isStickMode ? 1.0 : 0.45;
         s.Save();
         QuickGyroCheck.IsChecked = s.GyroMouseEnabled;
         _bridge.NotifySettingsChanged();
@@ -864,17 +887,19 @@ public partial class MainWindow : Window
         s.GyroSensitivityY = GyroSensYSlider.Value;
         s.GyroSmoothing = GyroSmoothSlider.Value;
         s.GyroDeadzone = GyroDzSlider.Value;
+        s.GyroStickAntiDeadzone = GyroAntiDzSlider.Value;
         UpdateGyroLabels();
         s.Save();
     }
 
     private void UpdateGyroLabels()
     {
-        if (GyroSensXVal == null || GyroDzVal == null) return;
+        if (GyroSensXVal == null || GyroDzVal == null || GyroAntiDzVal == null) return;
         GyroSensXVal.Text = $"{GyroSensXSlider.Value:0.0}x";
         GyroSensYVal.Text = $"{GyroSensYSlider.Value:0.0}x";
         GyroSmoothVal.Text = $"{(int)Math.Round(GyroSmoothSlider.Value * 100)}%";
         GyroDzVal.Text = $"{(int)Math.Round(GyroDzSlider.Value)}";
+        GyroAntiDzVal.Text = $"{(int)Math.Round(GyroAntiDzSlider.Value * 100)}%";
     }
 
     private void OnPowerSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
