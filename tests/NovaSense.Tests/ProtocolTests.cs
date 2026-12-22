@@ -300,5 +300,11 @@ public sealed class ProtocolTests
         byte[] feat09 = [0x09, 0x7D, 0x3B, 0x9B, 0x3F, 0x6F, 0x34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         ulong mac = NovaSense.Core.Native.Win32Hid.ParseFeature09Mac(feat09);
         Assert.Equal("34:6F:3F:9B:3B:7D", NovaSense.Core.Native.BluetoothPowerOff.FormatMac(mac));
+
+        // HidHideService defaults to clean uncloak on exit and allows preserving cloaks across seamless restarts
+        using var hh = new NovaSense.Core.Hiding.HidHideService();
+        Assert.False(hh.PreserveCloaksOnDispose);
+        hh.PreserveCloaksOnDispose = true;
+        Assert.True(hh.PreserveCloaksOnDispose);
     }
 }

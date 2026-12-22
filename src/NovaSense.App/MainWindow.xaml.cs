@@ -249,6 +249,9 @@ public partial class MainWindow : Window
         HeaderPowerOffBtn.IsEnabled = snap.IsConnected;
 
         // Overview Card
+        HandleConflictBanner.Visibility = snap.IsConnected && snap.HasExternalWriterConflict
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         ControllerNameText.Text = snap.ControllerName;
         StateLabelText.Text = snap.StateLabel;
         BatteryPercentText.Text = snap.IsConnected ? $"{snap.BatteryPercent}%" : "--%";

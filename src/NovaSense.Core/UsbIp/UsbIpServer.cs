@@ -676,8 +676,13 @@ public sealed class UsbIpServer : IDisposable
                 CreateNoWindow = true
             });
             if (proc == null) return [];
-            string stdout = proc.StandardOutput.ReadToEnd();
-            proc.WaitForExit(3000);
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            if (!proc.WaitForExit(3000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return [];
+            }
+            string stdout = stdoutTask.GetAwaiter().GetResult();
             return ParseLoopbackPortNumbers(stdout, tcpPort, busId);
         }
         catch
@@ -710,7 +715,11 @@ public sealed class UsbIpServer : IDisposable
                 UseShellExecute = false,
                 CreateNoWindow = true
             });
-            proc?.WaitForExit(3000);
+            if (proc != null && !proc.WaitForExit(3000))
+            {
+                // Avoid leaking hung usbip.exe detach processes when a running game holds an open PnP handle.
+                try { proc.Kill(entireProcessTree: true); } catch { }
+            }
         }
         catch { }
     }
@@ -729,7 +738,10 @@ public sealed class UsbIpServer : IDisposable
                 UseShellExecute = false,
                 CreateNoWindow = true
             });
-            proc?.WaitForExit(3000);
+            if (proc != null && !proc.WaitForExit(3000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+            }
         }
         catch { }
     }

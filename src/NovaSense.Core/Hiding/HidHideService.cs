@@ -19,6 +19,7 @@ public sealed class HidHideService : IDisposable
     private const uint IOCTL_GET_BLACKLIST = 0x80016008;
     private const uint IOCTL_SET_BLACKLIST = 0x8001600C;
     private const uint IOCTL_SET_ACTIVE = 0x80016014;
+    private const uint IOCTL_SET_WLINVERSE = 0x8001601C;
 
     private readonly object _lock = new();
     private readonly HashSet<string> _hiddenByUs = new(StringComparer.OrdinalIgnoreCase);
@@ -26,6 +27,12 @@ public sealed class HidHideService : IDisposable
 
     public string StatusText { get; private set; } = "Standby";
     public bool IsCloakingActive { get { lock (_lock) return _hiddenByUs.Count > 0; } }
+
+    /// <summary>
+    /// When true (e.g. during a seamless update or restart), Dispose() keeps HidHide cloaks active
+    /// so running games cannot hijack the raw Bluetooth DualSense during the brief handoff window.
+    /// </summary>
+    public bool PreserveCloaksOnDispose { get; set; }
 
     public bool CloakDevice(string instanceId, string reason = "raw Bluetooth DualSense")
     {
@@ -78,6 +85,10 @@ public sealed class HidHideService : IDisposable
                         return false;
                     }
                 }
+
+                // Ensure normal whitelist mode (WLINVERSE = 0: ONLY whitelisted apps like NovaSense see cloaked devices).
+                byte[] inverseOff = [0];
+                Win32Hid.DeviceIoControl(handle, IOCTL_SET_WLINVERSE, inverseOff, 1, null, 0, out _, IntPtr.Zero);
 
                 byte[] active = [1];
                 if (!Win32Hid.DeviceIoControl(handle, IOCTL_SET_ACTIVE, active, 1, null, 0, out _, IntPtr.Zero))
@@ -234,5 +245,9 @@ public sealed class HidHideService : IDisposable
         return normalized;
     }
 
-    public void Dispose() => UncloakAll();
+    public void Dispose()
+    {
+        if (!PreserveCloaksOnDispose)
+            UncloakAll();
+    }
 }

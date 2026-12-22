@@ -10,10 +10,12 @@ public partial class App : System.Windows.Application
 {
     private const string MutexName = @"Local\NovaSense_SingleInstance";
     private const string QuitEventName = @"Local\NovaSense_QuitEvent";
+    private const string QuitKeepCloakEventName = @"Local\NovaSense_QuitKeepCloakEvent";
     private const string ShowEventName = @"Local\NovaSense_ShowEvent";
 
     private Mutex? _mutex;
     private EventWaitHandle? _quitEvent;
+    private EventWaitHandle? _quitKeepCloakEvent;
     private EventWaitHandle? _showEvent;
     private NovaBridgeController? _bridge;
     private TrayController? _tray;
@@ -26,8 +28,12 @@ public partial class App : System.Windows.Application
 
         if (e.Args.Any(a => string.Equals(a, "--quit", StringComparison.OrdinalIgnoreCase)))
         {
-            if (EventWaitHandle.TryOpenExisting(QuitEventName, out var existingQuit))
+            bool keepCloak = e.Args.Any(a => string.Equals(a, "--keep-cloak", StringComparison.OrdinalIgnoreCase));
+            string evName = keepCloak ? QuitKeepCloakEventName : QuitEventName;
+            if (EventWaitHandle.TryOpenExisting(evName, out var existingQuit))
                 existingQuit.Set();
+            else if (keepCloak && EventWaitHandle.TryOpenExisting(QuitEventName, out var fallbackQuit))
+                fallbackQuit.Set();
             Shutdown(0);
             return;
         }
@@ -54,7 +60,14 @@ public partial class App : System.Windows.Application
         _ = Task.Run(() =>
         {
             _quitEvent.WaitOne();
-            Dispatcher.BeginInvoke(ShutdownGracefully);
+            Dispatcher.BeginInvoke(() => ShutdownGracefully(keepHidHideCloaks: false));
+        });
+
+        _quitKeepCloakEvent = new EventWaitHandle(false, EventResetMode.ManualReset, QuitKeepCloakEventName);
+        _ = Task.Run(() =>
+        {
+            _quitKeepCloakEvent.WaitOne();
+            Dispatcher.BeginInvoke(() => ShutdownGracefully(keepHidHideCloaks: true));
         });
 
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
@@ -76,7 +89,7 @@ public partial class App : System.Windows.Application
         _window = new MainWindow(_bridge);
 
         _tray.OpenRequested += () => Dispatcher.BeginInvoke(ShowMainWindow);
-        _tray.QuitRequested += () => Dispatcher.BeginInvoke(ShutdownGracefully);
+        _tray.QuitRequested += () => Dispatcher.BeginInvoke(() => ShutdownGracefully(keepHidHideCloaks: false));
         _tray.SettingsUpdatedFromTray += () => Dispatcher.BeginInvoke(() => _window?.SyncFromSettings());
         _tray.UpdateCheckRequested += () => Dispatcher.BeginInvoke(() =>
         {
@@ -141,7 +154,8 @@ public partial class App : System.Windows.Application
         string relaunchArgs = startMin ? "--minimized" : "";
         if (NovaSense.Core.Diagnostics.AppUpdater.LaunchStagedUpdateAndRelaunch(staged, AppContext.BaseDirectory, relaunchArgs))
         {
-            ShutdownGracefully();
+            // Keep HidHide cloaks active during the seamless 2-second exe swap so running games can't hijack the raw BT pad!
+            ShutdownGracefully(keepHidHideCloaks: true);
         }
     }
 
@@ -155,15 +169,20 @@ public partial class App : System.Windows.Application
         _window.Activate();
     }
 
-    private void ShutdownGracefully()
+    private void ShutdownGracefully(bool keepHidHideCloaks = false)
     {
-        NovaLog.Info("NovaSense shutting down cleanly.");
+        NovaLog.Info(keepHidHideCloaks
+            ? "NovaSense restarting cleanly (preserving HidHide cloaks across handoff)."
+            : "NovaSense shutting down cleanly.");
+        if (_bridge != null)
+            _bridge.PreserveHidHideOnDispose = keepHidHideCloaks;
         _window?.AllowClose();
         _window?.Close();
         _bridge?.Dispose();
         _tray?.Dispose();
         _showEvent?.Dispose();
         _quitEvent?.Dispose();
+        _quitKeepCloakEvent?.Dispose();
         _mutex?.ReleaseMutex();
         _mutex?.Dispose();
         Shutdown(0);

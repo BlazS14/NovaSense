@@ -45,6 +45,7 @@ public sealed record ControllerSlotSnapshot
     public string ActiveTriggerSource { get; init; } = "Standby (Off)";
     public double GyroOutputStickX { get; init; }
     public double GyroOutputStickY { get; init; }
+    public bool HasExternalWriterConflict { get; init; }
     public DualSenseInputState? LiveInput { get; init; }
 }
 
@@ -93,6 +94,7 @@ public sealed record BridgeStatusSnapshot
     public string ActiveTriggerSource { get; init; } = "Standby (Off)";
     public double GyroOutputStickX { get; init; }
     public double GyroOutputStickY { get; init; }
+    public bool HasExternalWriterConflict { get; init; }
     public DualSenseInputState? LiveInput { get; init; }
     public IReadOnlyList<ControllerSlotSnapshot> Slots { get; init; } = [];
 }
@@ -126,6 +128,11 @@ public sealed class NovaBridgeController : IDisposable
 
     public NovaSettings Settings => _settings;
     public BridgeStatusSnapshot CurrentStatus { get; private set; } = new();
+    public bool PreserveHidHideOnDispose
+    {
+        get => _hidHide.PreserveCloaksOnDispose;
+        set => _hidHide.PreserveCloaksOnDispose = value;
+    }
 
     public event Action<BridgeStatusSnapshot>? StatusChanged;
     public event Action<int>? LowBatteryAlert;
@@ -237,6 +244,10 @@ public sealed class NovaBridgeController : IDisposable
                         if (freeSlot < 0)
                             break;
 
+                        // Cloak in HidHide BEFORE opening so other apps are blocked immediately on connect/reconnect!
+                        if (_settings.EnableHidHide)
+                            _hidHide.CloakDevice(c.InstanceId);
+
                         var bt = DualSenseBtSession.TryOpen(c);
                         if (bt == null)
                             continue;
@@ -256,12 +267,19 @@ public sealed class NovaBridgeController : IDisposable
                     }
                 }
 
+                // If the user explicitly disabled HidHide in Settings, release all cloaks immediately.
+                if (!_settings.EnableHidHide && _hidHide.IsCloakingActive)
+                {
+                    _hidHide.UncloakAll();
+                    _cloakedDuplicateUsb.Clear();
+                }
+
                 // If an active Bluetooth DualSense is ALSO plugged into a PC USB-C port to charge,
                 // cloak its duplicate physical USB HID (never touching NovaSense's own virtual USB/IP
                 // device or unrelated wired-only controllers!) so games don't fight over LEDs/inputs.
                 SyncDuplicateChargingUsbCloaking(allCandidates);
 
-                await Task.Delay(450, ct);
+                await Task.Delay(200, ct);
             }
             catch (OperationCanceledException)
             {
@@ -293,7 +311,7 @@ public sealed class NovaBridgeController : IDisposable
             }
         }
 
-        if (!_settings.EnableHidHide || activeMacs.Count == 0)
+        if (!_settings.EnableHidHide)
         {
             foreach (var id in _cloakedDuplicateUsb.Keys.ToList())
             {
@@ -303,23 +321,16 @@ public sealed class NovaBridgeController : IDisposable
             return;
         }
 
-        var presentUsbIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (activeMacs.Count == 0)
+            return; // Keep duplicate USB-C charging cables cloaked across brief BT power-cycles while NovaSense is running!
+
         foreach (var c in allCandidates)
         {
             if (c.IsBluetooth || string.IsNullOrWhiteSpace(c.InstanceId))
                 continue;
 
-            presentUsbIds.Add(c.InstanceId);
-
-            if (_cloakedDuplicateUsb.TryGetValue(c.InstanceId, out ulong prevMac))
-            {
-                if (!activeMacs.Contains(prevMac))
-                {
-                    _hidHide.UncloakDevice(c.InstanceId);
-                    _cloakedDuplicateUsb.Remove(c.InstanceId);
-                }
+            if (_cloakedDuplicateUsb.ContainsKey(c.InstanceId))
                 continue;
-            }
 
             if (!Win32Hid.TryReadDualSenseIdentity(c.DevicePath, out string usbSerial, out ulong hwMac))
                 continue;
@@ -335,19 +346,6 @@ public sealed class NovaBridgeController : IDisposable
                 {
                     _cloakedDuplicateUsb[c.InstanceId] = hwMac;
                 }
-            }
-        }
-
-        // Keep duplicate USB-C charging device cloaked across cable unplug/replug cycles while the
-        // Bluetooth pad is still active! Otherwise replugging lets a running game grab the physical
-        // USB HID within milliseconds before the next poll can re-cloak it.
-        // Only uncloak when the Bluetooth controller disconnects (or NovaSense exits via Dispose).
-        foreach (var kv in _cloakedDuplicateUsb.ToList())
-        {
-            if (!activeMacs.Contains(kv.Value))
-            {
-                _hidHide.UncloakDevice(kv.Key);
-                _cloakedDuplicateUsb.Remove(kv.Key);
             }
         }
     }
@@ -493,6 +491,7 @@ public sealed class NovaBridgeController : IDisposable
             ActiveTriggerSource = primarySnap?.ActiveTriggerSource ?? "Standby (Off)",
             GyroOutputStickX = primarySnap?.GyroOutputStickX ?? 0.0,
             GyroOutputStickY = primarySnap?.GyroOutputStickY ?? 0.0,
+            HasExternalWriterConflict = slotSnaps.Any(s => s.HasExternalWriterConflict),
             LiveInput = primarySnap?.LiveInput,
             Slots = slotSnaps
         };
@@ -670,10 +669,15 @@ public sealed class NovaBridgeController : IDisposable
 
         public async Task RunAsync(CancellationToken ct)
         {
-            NovaLog.Info($"[P{SlotIndex + 1}] Opened Bluetooth {(_bt.IsEdge ? "DualSense Edge" : "DualSense")} MAC={_bt.MacFormatted} (in={_bt.InputLength}B, out={_bt.OutputLength}B)");
+            NovaLog.Info($"[P{SlotIndex + 1}] Opened Bluetooth {(_bt.IsEdge ? "DualSense Edge" : "DualSense")} MAC={_bt.MacFormatted} (in={_bt.InputLength}B, out={_bt.OutputLength}B, exclusiveWrite={!_bt.HasExternalWriterConflict})");
 
             if (_owner._settings.EnableHidHide)
                 _owner._hidHide.CloakDevice(_bt.InstanceId);
+
+            if (_bt.HasExternalWriterConflict)
+            {
+                NovaLog.Warn($"[P{SlotIndex + 1}] Another running app already holds a direct write handle to the raw Bluetooth DualSense (opened before HidHide cloaked it). Power-cycle the pad once (Power Off Pad -> press PS) to cleanly drop the stale handle without restarting your game!");
+            }
 
             int tcpPort = _owner._settings.TcpPort + SlotIndex;
             _usbServer = new UsbIpServer(tcpPort, _bt.ProductId, _owner._settings.Realtime1000Hz, _bt.CachedFeatures, SlotIndex, _bt.SerialKey);
@@ -1012,7 +1016,10 @@ public sealed class NovaBridgeController : IDisposable
                 try { await outputTask; } catch { }
                 try { await attachTask; } catch { }
                 _isUsbAttached = false;
-                _owner._hidHide.UncloakDevice(_bt.InstanceId);
+                // Intentionally keep _bt.InstanceId cloaked in HidHide while NovaSense is running!
+                // Uncloaking on disconnect creates a reconnect race where running games grab a direct handle
+                // to the raw Bluetooth DualSense before NovaSense can re-cloak it. Normal NovaSense exit
+                // uncloaks all devices cleanly via _hidHide.Dispose().
             }
         }
 
@@ -1053,6 +1060,7 @@ public sealed class NovaBridgeController : IDisposable
                 ActiveTriggerSource = _triggers.ActiveSourceLabel,
                 GyroOutputStickX = _gyro.OutputStickX,
                 GyroOutputStickY = _gyro.OutputStickY,
+                HasExternalWriterConflict = _bt.HasExternalWriterConflict,
                 LiveInput = st
             };
         }

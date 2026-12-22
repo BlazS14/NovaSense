@@ -188,6 +188,37 @@
                             </Grid>
                         </Border>
 
+                        <!-- External App Holding Raw Bluetooth DualSense Handle Warning Banner -->
+                        <Border x:Name="HandleConflictBanner"
+                                Visibility="Collapsed"
+                                Background="#261B15"
+                                BorderBrush="#B45309"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="16,12"
+                                Margin="0,0,0,14">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,14,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Another App Holds a Direct Handle to the Raw Bluetooth Pad"
+                                               FontSize="13.5" FontWeight="SemiBold"
+                                               Foreground="#FCD34D" />
+                                    <TextBlock Text="A running game opened the raw Bluetooth DualSense before HidHide cloaked it, which can cause 5-LEDs/lightbar to flicker. Click Power Off Pad once and press PS to reconnect cleanly (no need to close your game)."
+                                               FontSize="12" Foreground="#E5D5B5"
+                                               TextWrapping="Wrap" Margin="0,2,0,0" />
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        Style="{StaticResource PrimaryButton}"
+                                        Content="Power Off Pad to Fix"
+                                        Click="OnPowerOffPadClick"
+                                        VerticalAlignment="Center"
+                                        Padding="14,7" />
+                            </Grid>
+                        </Border>
+
                         <!-- Hero Controller Card -->
                         <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
                             <Grid>

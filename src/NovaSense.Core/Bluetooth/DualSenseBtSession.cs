@@ -28,6 +28,11 @@ public sealed unsafe class DualSenseBtSession : IDisposable
     public int InputLength { get; }
     public int OutputLength { get; }
     public int FeatureLength { get; }
+    /// <summary>
+    /// True when another process already held an open write handle to the raw Bluetooth DualSense
+    /// (for example a game opened before HidHide cloaked it), forcing shared-write fallback.
+    /// </summary>
+    public bool HasExternalWriterConflict { get; }
     public Dictionary<byte, byte[]> CachedFeatures { get; } = new();
 
     public bool IsEdge => ProductId == DualSenseDescriptors.PidDualSenseEdge;
@@ -40,7 +45,8 @@ public sealed unsafe class DualSenseBtSession : IDisposable
         ulong btMac,
         int inputLen,
         int outputLen,
-        int featureLen)
+        int featureLen,
+        bool hasExternalWriterConflict)
     {
         _handle = handle;
         DevicePath = devicePath;
@@ -50,20 +56,43 @@ public sealed unsafe class DualSenseBtSession : IDisposable
         InputLength = inputLen;
         OutputLength = outputLen;
         FeatureLength = featureLen;
+        HasExternalWriterConflict = hasExternalWriterConflict;
         _readEvent = Win32Hid.CreateEventW(IntPtr.Zero, true, false, null);
         _writeEvent = Win32Hid.CreateEventW(IntPtr.Zero, true, false, null);
     }
 
     public static DualSenseBtSession? TryOpen(Win32Hid.HidDeviceCandidate candidate)
     {
+        // Try exclusive-write open (FILE_SHARE_READ only) first:
+        // 1) Prevents any other process from opening a conflicting write handle to the raw BT DualSense.
+        // 2) Instantly detects (ERROR_SHARING_VIOLATION = 32) if a running game ALREADY grabbed a write handle
+        //    before HidHide cloaked the controller!
+        bool hasExternalWriterConflict = false;
         var handle = Win32Hid.CreateFileW(
             candidate.DevicePath,
             Win32Hid.GENERIC_READ | Win32Hid.GENERIC_WRITE,
-            Win32Hid.FILE_SHARE_READ | Win32Hid.FILE_SHARE_WRITE,
+            Win32Hid.FILE_SHARE_READ,
             IntPtr.Zero,
             Win32Hid.OPEN_EXISTING,
             Win32Hid.FILE_FLAG_OVERLAPPED,
             IntPtr.Zero);
+
+        if (handle.IsInvalid)
+        {
+            int err = Marshal.GetLastWin32Error();
+            if (err == 32) // ERROR_SHARING_VIOLATION -> another app holds GENERIC_WRITE!
+                hasExternalWriterConflict = true;
+
+            handle.Dispose();
+            handle = Win32Hid.CreateFileW(
+                candidate.DevicePath,
+                Win32Hid.GENERIC_READ | Win32Hid.GENERIC_WRITE,
+                Win32Hid.FILE_SHARE_READ | Win32Hid.FILE_SHARE_WRITE,
+                IntPtr.Zero,
+                Win32Hid.OPEN_EXISTING,
+                Win32Hid.FILE_FLAG_OVERLAPPED,
+                IntPtr.Zero);
+        }
 
         if (handle.IsInvalid)
             return null;
@@ -102,7 +131,8 @@ public sealed unsafe class DualSenseBtSession : IDisposable
                 btMac,
                 caps.InputReportByteLength,
                 caps.OutputReportByteLength,
-                caps.FeatureReportByteLength);
+                caps.FeatureReportByteLength,
+                hasExternalWriterConflict);
 
             session.PrefetchFeatureReports();
             return session;
