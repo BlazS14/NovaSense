@@ -114,6 +114,14 @@ public sealed class ShortcutsAndPowerEngine
     private readonly Dictionary<ControllerChord, long> _chordDownSince = new();
     private readonly HashSet<ControllerChord> _chordFired = new();
 
+    // Global OS SendInput circuit-breaker: prevents rapid-fire shortcut storms under any condition.
+    private const long MinOsShortcutIntervalMs = 80;
+    private const long OsShortcutBurstWindowMs = 1500;
+    private const int MaxOsShortcutsPerWindow = 4;
+    private long _lastOsShortcutTicks = -1000;
+    private long _osShortcutWindowStartTicks;
+    private int _osShortcutsInWindow;
+
     private bool _prevMute;
     private bool _muteUsedInChord;
     private bool _psUsedInChord;
@@ -291,13 +299,20 @@ public sealed class ShortcutsAndPowerEngine
                     {
                         _chordFired.Add(bind.Chord);
                         if (bind.Action == KeybindAction.ToggleGyroMouse)
+                        {
                             ToggleGyroMouseRequested?.Invoke();
+                            ShortcutTriggered?.Invoke($"{FormatChordLabel(bind.Chord)} → {FormatActionLabel(bind.Action)}");
+                        }
                         else if (bind.Action == KeybindAction.ToggleTouchpadMouse)
+                        {
                             ToggleTouchpadMouseRequested?.Invoke();
-                        else
+                            ShortcutTriggered?.Invoke($"{FormatChordLabel(bind.Chord)} → {FormatActionLabel(bind.Action)}");
+                        }
+                        else if (TryAcquireOsShortcutSlot(nowTicks))
+                        {
                             _actions.ExecuteKeybind(bind.Action);
-
-                        ShortcutTriggered?.Invoke($"{FormatChordLabel(bind.Chord)} → {FormatActionLabel(bind.Action)}");
+                            ShortcutTriggered?.Invoke($"{FormatChordLabel(bind.Chord)} → {FormatActionLabel(bind.Action)}");
+                        }
                     }
                 }
                 else
@@ -336,24 +351,24 @@ public sealed class ShortcutsAndPowerEngine
                 _actions.VolumeDown();
                 if (!_prevPsDown) ShortcutTriggered?.Invoke("Volume Down");
             }
-            if (psLeft && !_prevPsLeft)
+            if (psLeft && !_prevPsLeft && TryAcquireOsShortcutSlot(nowTicks))
             {
                 _actions.MediaPrev();
                 ShortcutTriggered?.Invoke("Previous Track");
             }
-            if (psRight && !_prevPsRight)
+            if (psRight && !_prevPsRight && TryAcquireOsShortcutSlot(nowTicks))
             {
                 _actions.MediaNext();
                 ShortcutTriggered?.Invoke("Next Track");
             }
             bool customUsesPsCross = settings.EnableCustomKeybinds &&
                 settings.Keybinds.Any(b => b.Enabled && b.Action != KeybindAction.Disabled && b.Chord == ControllerChord.PsCross);
-            if (!customUsesPsCross && psCross && !_prevPsCross)
+            if (!customUsesPsCross && psCross && !_prevPsCross && TryAcquireOsShortcutSlot(nowTicks))
             {
                 _actions.MediaPlayPause();
                 ShortcutTriggered?.Invoke("Play / Pause");
             }
-            if (psCreate && !_prevPsCreate)
+            if (psCreate && !_prevPsCreate && TryAcquireOsShortcutSlot(nowTicks))
             {
                 _actions.TakeScreenshot();
                 ShortcutTriggered?.Invoke("Screenshot");
@@ -462,6 +477,25 @@ public sealed class ShortcutsAndPowerEngine
 
         ShouldSuppressPsChordInput = input.PsButton && (psPartnerDown || _psUsedInChord);
         _prevMute = input.MuteButton;
+    }
+
+    private bool TryAcquireOsShortcutSlot(long nowTicks)
+    {
+        if (nowTicks - _lastOsShortcutTicks < MinOsShortcutIntervalMs)
+            return false;
+
+        if (_osShortcutWindowStartTicks == 0 || nowTicks - _osShortcutWindowStartTicks >= OsShortcutBurstWindowMs)
+        {
+            _osShortcutWindowStartTicks = nowTicks;
+            _osShortcutsInWindow = 0;
+        }
+
+        if (_osShortcutsInWindow >= MaxOsShortcutsPerWindow)
+            return false;
+
+        _osShortcutsInWindow++;
+        _lastOsShortcutTicks = nowTicks;
+        return true;
     }
 
     private void ReleasePttIfHeld()

@@ -1278,17 +1278,17 @@ public sealed class NovaBridgeController : IDisposable
                     if (n == 0)
                         continue;
 
-                    // CRITICAL SAFETY GUARD: Reject any BT 0x31 packet whose IEEE CRC-32 (seed 0xA1) does NOT match!
-                    // Prevents corrupted L2CAP packets or non-HID BT audio/mic sub-packets from EVER triggering phantom
-                    // buttons, PS-chords, or Windows SendInput shortcuts!
-                    if (readBuf[0] == 0x31 && (n < 78 || !Crc32DualSense.VerifyInputCrc(readBuf.AsSpan(0, 78))))
+                    // CRITICAL SAFETY GUARD: Bluetooth sessions ONLY accept full 78-byte BT 0x31 HID input reports
+                    // with a valid IEEE CRC-32 (seed 0xA1) AND normal HID payload flag (never short 0x01 or BT audio-return
+                    // packets, which would otherwise look like all-zero sticks/buttons or random phantom presses!).
+                    if (readBuf[0] != 0x31 || n < 78 || !Crc32DualSense.VerifyInputCrc(readBuf.AsSpan(0, 78)))
                     {
                         crcDropCounter++;
                         long nowDrop = Environment.TickCount64;
                         if (nowDrop - lastCrcLogTicks >= 5000)
                         {
                             lastCrcLogTicks = nowDrop;
-                            NovaLog.Warn($"[P{SlotIndex + 1}] Ignored {crcDropCounter} non-HID/bad-CRC BT 0x31 packet(s) (len={n}, b1=0x{readBuf[1]:X2}).");
+                            NovaLog.Warn($"[P{SlotIndex + 1}] Ignored {crcDropCounter} non-HID/bad-CRC BT packet(s) (id=0x{readBuf[0]:X2}, len={n}, b1=0x{readBuf[1]:X2}).");
                             crcDropCounter = 0;
                         }
                         continue;

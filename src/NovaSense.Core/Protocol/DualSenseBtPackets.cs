@@ -37,20 +37,13 @@ public static class DualSenseBtPackets
         pkt[3] = 0x3F; // Sub-block length (63 bytes)
 
         // Common DualSense state payload starts at pkt[4]:
-        // valid_flag0 = 0xBD (bit 0=1, bit 1=0 exits legacy rumble emulation; sets headphone/speaker vol & audio_control; keeps BT mic OFF!)
-        // valid_flag1 = 0xF7 (power_save + lightbar + player LEDs + haptics LPF + 0 dB motor power + audio_control2!)
-        pkt[4 + 0] = 0xBD;          // valid_flag0 (no 0x40 mic vol)
-        pkt[4 + 1] = 0xF7;          // valid_flag1
-        pkt[4 + 2] = 0x00;          // motor_right
-        pkt[4 + 3] = 0x00;          // motor_left
-        pkt[4 + 4] = 0x64;          // headphone_volume: 100
-        pkt[4 + 5] = 0x64;          // speaker_volume: 100
-        pkt[4 + 6] = 0x00;          // mic_volume: off
-        pkt[4 + 7] = 0x30;          // audio_control: speaker/haptics output routing only (mic bits 0..3 = 0 so BT mic doesn't flood 0x31!)
-        pkt[4 + 8] = 0x00;          // mute_button_led
-        pkt[4 + 9] = 0x10;          // power_save_control: unmute haptics & audio (bits 2,3=0), keep BT mic stream disabled (bit 4=1)
+        // NEVER set audio_control2 bit 0x08 or mic bits here (0x08 enables 100 Hz BT mic return packets!).
+        // Explicitly write audio_control2 = 0x00 so any previously latched 0x08 bit is cleared on connect.
+        pkt[4 + 0] = 0x00;          // valid_flag0
+        pkt[4 + 1] = 0xD6;          // valid_flag1: 0x02 (power save) | 0x04 (lightbar RGB) | 0x10 (player LEDs) | 0x40 (full motor power) | 0x80 (audio_control2 reset)
+        pkt[4 + 9] = 0x00;          // power_save_control: unmute haptics & audio
         pkt[4 + 36] = 0x00;         // reduce_motor_power: 0 dB (100% full actuator & trigger force)
-        pkt[4 + 37] = 0x0A;         // audio_control2: 0x08 (haptics/speaker amp enable) | 0x02 (+6 dB preamp)
+        pkt[4 + 37] = 0x00;         // audio_control2: stock default (bit 0x08 explicitly 0!)
         pkt[4 + 38] = 0x02;         // valid_flag2: LIGHTBAR_SETUP_CONTROL_ENABLE
         pkt[4 + 41] = 0x02;         // lightbar_setup: fade out default BT blue / unlock host RGB
         pkt[4 + 42] = 0x00;         // led_brightness: high
@@ -94,20 +87,17 @@ public static class DualSenseBtPackets
 
         int copyLen = Math.Min(usbPayload47.Length, 47);
         usbPayload47[..copyLen].CopyTo(pkt.AsSpan(3));
+        // Never allow any USB game report to assert audio_control2 bit 0x08 over Bluetooth (causes 100 Hz non-HID return traffic).
+        pkt[3 + 37] &= unchecked((byte)~0x08);
 
         // Ensure payload offsets match DualSense state struct starting at pkt[3]:
-        // Assert full audio/haptics DSP unlock (valid_flag0 audio bits, valid_flag1 0xE2 incl. AUDIO_CONTROL2,
-        // audio_control=0x09, audio_control2=0x0A, power_save=0x00, reduce_motor_power=0x00) on unlock & stream transitions.
+        // Assert power-save / 0 dB motor attenuation on unlock & stream transitions (NEVER set audio_control2 bit 0x08,
+        // which turns on 100 Hz BT audio-return packets on the HID input pipe!).
         if (unlockAudioPower || unlockLightbarSetup)
         {
-            pkt[3 + 0] |= 0xB0; // valid_flag0: headphone vol (0x10) | speaker vol (0x20) | audio_control (0x80) — never 0x40 mic!
-            pkt[3 + 1] |= 0xE2; // valid_flag1: POWER_SAVE (0x02) | HAPTICS_LPF (0x20) | MOTOR_POWER (0x40) | AUDIO_CONTROL2 (0x80)
-            pkt[3 + 4] = 0x64;  // headphone_volume: 100
-            pkt[3 + 5] = 0x64;  // speaker_volume: 100
-            pkt[3 + 7] = headphonesPlugged ? (byte)0x00 : (byte)0x30; // audio_control: output routing only, mic bits = 0!
-            pkt[3 + 9] = (byte)((pkt[3 + 9] & ~0x8C) | 0x10); // Clear HAPTICS(0x04)|AUDIO(0x08)|MUTE(0x80), keep DISABLE_MIC(0x10)
+            pkt[3 + 1] |= 0x42; // valid_flag1: POWER_SAVE (0x02) | MOTOR_POWER (0x40)
+            pkt[3 + 9] &= unchecked((byte)~0x8C); // Clear HAPTICS(0x04)|AUDIO(0x08)|MUTE(0x80)
             pkt[3 + 36] = 0x00; // reduce_motor_power: 0 = full 100% rumble/haptics & trigger strength
-            pkt[3 + 37] = 0x0A; // audio_control2: 0x08 (amp enable) | 0x02 (+6 dB preamp)
         }
         else
         {
@@ -117,9 +107,8 @@ public static class DualSenseBtPackets
 
         if (hapticsStreaming)
         {
-            // Set bit 0 (0x01) with bit 1 (0x02) = 0 and motors = 0 so DualSense firmware stays in voice-coil
-            // audio haptics mode (0x39) instead of legacy rumble emulation!
-            pkt[3 + 0] = (byte)((pkt[3 + 0] & ~0x02) | 0x01);
+            // Clear compatible vibration / rumble emulation flags so voice-coil haptics + speaker stay unmuted.
+            pkt[3 + 0] &= unchecked((byte)~0x03);
             pkt[3 + 38] &= unchecked((byte)~0x04);
             pkt[3 + 2] = 0; // light motor
             pkt[3 + 3] = 0; // heavy motor
@@ -127,13 +116,13 @@ public static class DualSenseBtPackets
 
         if (speakerActive)
         {
-            // Keep speaker volume maxed & route output cleanly (0x30 = internal speaker, 0x00 = headset jack, mic bits = 0).
-            pkt[3 + 0] |= 0xB0; // valid headphone/speaker vol + audio control flags
-            pkt[3 + 1] |= 0x80; // valid_flag1: AUDIO_CONTROL2_ENABLE
-            pkt[3 + 4] = 0x64;
-            pkt[3 + 5] = 0x64;
-            pkt[3 + 7] = headphonesPlugged ? (byte)0x00 : (byte)0x30;
-            pkt[3 + 37] = 0x0A;
+            // Keep speaker volume maxed & route output cleanly (0x38 = internal speaker, 0x00 = headset jack).
+            pkt[3 + 0] |= 0xA0; // valid speaker vol + audio control flags
+            pkt[3 + 1] |= 0x80; // valid_flag1: AUDIO_CONTROL2_ENABLE (speaker preamp gain)
+            pkt[3 + 5] = 0x64;  // speaker volume = 100
+            byte route = headphonesPlugged ? (byte)0x00 : (byte)0x38;
+            pkt[3 + 7] = (byte)((pkt[3 + 7] & ~0x38) | route);
+            pkt[3 + 37] = (byte)((pkt[3 + 37] & ~0x07) | 0x02); // +6 dB speaker preamp gain (bit 0x08 stays 0!)
         }
 
         if (muteLedMode.HasValue)

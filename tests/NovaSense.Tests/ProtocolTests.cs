@@ -166,13 +166,12 @@ public sealed class ProtocolTests
         Assert.Equal(0x31, pkt[0]);
         Assert.Equal((byte)(3 << 4), pkt[1]);
         Assert.Equal(0x10, pkt[2]);
-        Assert.Equal(0x01, pkt[3] & 0x03);     // Bit 0=1, Bit 1=0 (voice-coil audio haptics mode)
+        Assert.Equal(0x00, pkt[3] & 0x03);     // Rumble flags cleared while voice-coil audio haptics stream
         Assert.Equal(0x00, pkt[3 + 38] & 0x04);
         Assert.Equal(0, pkt[3 + 2]);
         Assert.Equal(0, pkt[3 + 3]);
-        Assert.Equal(0xE2, pkt[3 + 1] & 0xE2); // Power save, haptics LPF, motor power & audio_control2 unlocked
+        Assert.Equal(0x42, pkt[3 + 1] & 0x42); // Power save & vibration attenuation unlocked
         Assert.Equal(0x00, pkt[3 + 36]);       // reduce_motor_power = 0 (100% full actuator strength)
-        Assert.Equal(0x0A, pkt[3 + 37]);       // audio_control2 = 0x0A (haptics/speaker amp + preamp enabled)
         Assert.Equal(0x14, pkt[3 + 1] & 0x1C); // 0x04 RGB + 0x10 Player LEDs set, 0x08 reset cleared
         Assert.Equal(0x00, pkt[3 + 42]);       // LED brightness high
         Assert.Equal(0x07, pkt[3 + 43]);       // Player LEDs (bit 0x20 = 0 enables smooth hardware fade)
@@ -188,11 +187,8 @@ public sealed class ProtocolTests
         Assert.Equal((byte)(5 << 4), unlock[1]);
         Assert.Equal(0x90, unlock[2]);
         Assert.Equal(0x3F, unlock[3]);
-        Assert.Equal(0xBD, unlock[4]); // valid_flag0 = 0xBD (audio/haptics routing + exit legacy rumble, BT mic OFF)
-        Assert.Equal(0xF7, unlock[5]); // valid_flag1 = 0xF7 (full audio_control2 + haptics LPF + motor power + lights)
-        Assert.Equal(0x30, unlock[11]); // audio_control = 0x30 (speaker/haptics output routing, mic bits = 0)
-        Assert.Equal(0x10, unlock[13]); // power_save_control = 0x10 (haptics/audio enabled, BT mic disabled)
-        Assert.Equal(0x0A, unlock[41]); // audio_control2 = 0x0A
+        Assert.Equal(0xD6, unlock[5]); // 0x14 lights + 0x42 power unlock + 0x80 audio_control2 reset (clears any latched bit 0x08!)
+        Assert.Equal(0x00, unlock[41]); // audio_control2 = 0x00 (bit 0x08 MUST stay 0!)
         Assert.Equal(0x02, unlock[42]);
         Assert.Equal(0x02, unlock[45]);
         Assert.Equal(0x07, unlock[47]);
@@ -200,6 +196,16 @@ public sealed class ProtocolTests
         Assert.Equal(20, unlock[49]);
         Assert.Equal(30, unlock[50]);
         Assert.Equal(Crc32DualSense.Compute(Crc32DualSense.OutputSeed, unlock.AsSpan(0, 138)), BitConverter.ToUInt32(unlock, 138));
+
+        // Game USB 0x02 report attempting to set audio_control2 bit 0x08 MUST be masked out on Bluetooth!
+        var gamePayload = new byte[47];
+        gamePayload[1] = 0x80;
+        gamePayload[37] = 0x0A;
+        byte seq2 = 2;
+        var safeBt31 = DualSenseBtPackets.BuildBt31StateReport(
+            gamePayload, ref seq2, hapticsStreaming: true, speakerActive: false, headphonesPlugged: false,
+            10, 20, 30, 0x07, applyCustomLights: false);
+        Assert.Equal(0, safeBt31[3 + 37] & 0x08);
     }
 
     [Fact]

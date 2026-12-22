@@ -180,6 +180,13 @@ public sealed class UsbIpServer : IDisposable
         // Clean up any stale/zombie VHCI imports left over for this exact loopback slot before attaching.
         DetachStaleLoopbackPorts(_port, _busId);
 
+        // Warn if another virtual USB/IP DualSense is already attached on an external TCP port (can steal game focus/haptics).
+        var conflicts = FindConflictingExternalDualSensePorts(3241, 8);
+        if (conflicts.Count > 0)
+        {
+            NovaLog.Warn($"Detected another virtual DualSense already attached on USB/IP VHCI port(s) [{string.Join(", ", conflicts)}] outside NovaSense's port range. Close other virtual USB controller bridges so games bind to NovaSense.");
+        }
+
         // Run usbip.exe attach with a bounded wait so a background game holding PnP handles can never deadlock startup.
         AttachedPort = await AttachLoopbackAsync(_port, _busId, ct);
         if (AttachedPort <= 0 && (_everImported || IsClientConnected))
@@ -952,6 +959,81 @@ public sealed class UsbIpServer : IDisposable
             }
             string stdout = stdoutTask.GetAwaiter().GetResult();
             return ParseLoopbackPortNumbers(stdout, tcpPort, busId);
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    public static List<int> ParseConflictingExternalDualSensePorts(string usbipPortOutput, int ownedBaseTcpPort, int ownedSlotCount)
+    {
+        var result = new List<int>();
+        if (string.IsNullOrWhiteSpace(usbipPortOutput))
+            return result;
+
+        int currentPort = -1;
+        bool isDualSense = false;
+        foreach (var rawLine in usbipPortOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim();
+            if (line.StartsWith("Port ", StringComparison.OrdinalIgnoreCase))
+            {
+                currentPort = -1;
+                isDualSense = false;
+                int colon = line.IndexOf(':');
+                if (colon > 5 && int.TryParse(line.Substring(5, colon - 5).Trim(), out int p) && p > 0)
+                    currentPort = p;
+            }
+            else if (currentPort > 0 && (line.Contains("054c:0ce6", StringComparison.OrdinalIgnoreCase)
+                                         || line.Contains("054c:0df2", StringComparison.OrdinalIgnoreCase)))
+            {
+                isDualSense = true;
+            }
+            else if (currentPort > 0 && isDualSense && line.Contains("usbip://", StringComparison.OrdinalIgnoreCase))
+            {
+                bool owned = false;
+                for (int i = 0; i < ownedSlotCount; i++)
+                {
+                    if (line.Contains($"usbip://127.0.0.1:{ownedBaseTcpPort + i}/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        owned = true;
+                        break;
+                    }
+                }
+                if (!owned)
+                    result.Add(currentPort);
+                currentPort = -1;
+                isDualSense = false;
+            }
+        }
+        return result;
+    }
+
+    public static List<int> FindConflictingExternalDualSensePorts(int ownedBaseTcpPort, int ownedSlotCount)
+    {
+        if (!System.IO.File.Exists(UsbipExePath))
+            return [];
+
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = UsbipExePath,
+                Arguments = "port",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            });
+            if (proc == null) return [];
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            if (!proc.WaitForExit(3000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return [];
+            }
+            return ParseConflictingExternalDualSensePorts(stdoutTask.GetAwaiter().GetResult(), ownedBaseTcpPort, ownedSlotCount);
         }
         catch
         {

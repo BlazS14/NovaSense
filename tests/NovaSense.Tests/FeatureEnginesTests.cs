@@ -694,4 +694,46 @@ public sealed class FeatureEnginesTests
         Assert.True(pipe.IsAudioActive);
         Assert.False(pipe.IsNativeAudioActive);
     }
+
+    [Fact]
+    public void ShortcutsAndPowerEngine_RateLimitsOsShortcutStorms()
+    {
+        var actions = new FakeActions();
+        var engine = new ShortcutsAndPowerEngine(actions);
+        var s = new NovaSettings { EnableCustomKeybinds = true };
+
+        // Rapidly cycling PS+L1 faster than 80ms cooldown and beyond 4-per-1.5s burst cap must be throttled!
+        long t = 1000;
+        for (int i = 0; i < 12; i++)
+        {
+            engine.Process(new DualSenseInputState { PsButton = true, L1 = true }, s, t);
+            t += 100;
+            engine.Process(new DualSenseInputState { PsButton = false, L1 = false }, s, t);
+            t += 10;
+        }
+        Assert.Equal(4, actions.ExecutedKeybinds.Count);
+
+        // Once the 1.5s window clears, normal shortcuts work again
+        engine.Process(new DualSenseInputState { PsButton = true, L1 = true }, s, 3000);
+        Assert.Equal(5, actions.ExecutedKeybinds.Count);
+    }
+
+    [Fact]
+    public void UsbIpServer_DetectsExternalConflictingDualSensePorts()
+    {
+        string sample = """
+            Imported USB devices
+            ====================
+            Port 01: <Port in Use> at High Speed(480Mbps)
+                   Sony Corp. : unknown product (054c:0ce6)
+                   1-1 -> usbip://127.0.0.1:3241/1-1
+            Port 02: <Port in Use> at High Speed(480Mbps)
+                   Sony Corp. : unknown product (054c:0ce6)
+                   1-1 -> usbip://127.0.0.1:3240/1-1
+            """;
+
+        var conflicts = NovaSense.Core.UsbIp.UsbIpServer.ParseConflictingExternalDualSensePorts(sample, 3241, 8);
+        Assert.Single(conflicts);
+        Assert.Equal(2, conflicts[0]);
+    }
 }
