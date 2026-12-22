@@ -345,4 +345,69 @@ public sealed class ProtocolTests
         Assert.True(HapticsAudioPipeline.FloatToSByte(1.65f) >= 126);
         Assert.True(HapticsAudioPipeline.FloatToSByte(-1.65f) <= -126);
     }
+
+    [Fact]
+    public void DualSenseEdge_FeatureReportsAndStandardSpoofMode()
+    {
+        // Fallback 0x09 preserves exact 6-byte LE Bluetooth MAC
+        ulong mac = 0x346F3F9B3B7DUL;
+        var feat09 = DualSenseDescriptors.BuildFallbackFeature09(mac);
+        Assert.Equal(20, feat09.Length);
+        Assert.Equal(0x09, feat09[0]);
+        Assert.Equal(mac, NovaSense.Core.Native.Win32Hid.ParseFeature09Mac(feat09));
+
+        // Edge-only feature reports (0x60..0x7B, 0xF6..0xF9, 53B 0xF2) are declared for Edge, not standard DualSense
+        Assert.Equal(64, DualSenseDescriptors.GetFeatureReportLength(0x70, isEdge: true));
+        Assert.Equal(0, DualSenseDescriptors.GetFeatureReportLength(0x70, isEdge: false));
+        Assert.Equal(53, DualSenseDescriptors.GetFeatureReportLength(0xF2, isEdge: true));
+        Assert.Equal(16, DualSenseDescriptors.GetFeatureReportLength(0xF2, isEdge: false));
+
+        // UsbIpServer resolves seeded 0x09, live-fetched Edge 0x70 (cached), zero-fallback Edge 0x71 (no STALL!), and STALLs unknown 0xFE
+        int liveCalls = 0;
+        using var edgeServer = new NovaSense.Core.UsbIp.UsbIpServer(
+            tcpPort: 3991,
+            pid: DualSenseDescriptors.PidDualSenseEdge,
+            realtime1000Hz: false,
+            bluetoothMac: mac,
+            liveFeatureProvider: id =>
+            {
+                liveCalls++;
+                if (id == 0x70)
+                {
+                    var live = new byte[64];
+                    live[0] = 0x70;
+                    live[1] = 0xAB;
+                    return live;
+                }
+                return null;
+            });
+
+        var resolved09 = edgeServer.ResolveFeatureReport(0x09);
+        Assert.NotNull(resolved09);
+        Assert.Equal(mac, NovaSense.Core.Native.Win32Hid.ParseFeature09Mac(resolved09!));
+
+        var resolved70a = edgeServer.ResolveFeatureReport(0x70);
+        var resolved70b = edgeServer.ResolveFeatureReport(0x70);
+        Assert.NotNull(resolved70a);
+        Assert.Equal(0xAB, resolved70a![1]);
+        Assert.Same(resolved70a, resolved70b);
+        Assert.Equal(1, liveCalls); // Cached after first live BT fetch!
+
+        var resolved71 = edgeServer.ResolveFeatureReport(0x71);
+        Assert.NotNull(resolved71);
+        Assert.Equal(64, resolved71!.Length);
+        Assert.Equal(0x71, resolved71[0]);
+
+        Assert.Null(edgeServer.ResolveFeatureReport(0xFE)); // Undeclared ID still STALLs
+
+        // Standard DualSense spoof mode serves FallbackFeature20DualSense (never Edge board revision)
+        using var spoofServer = new NovaSense.Core.UsbIp.UsbIpServer(
+            tcpPort: 3992,
+            pid: DualSenseDescriptors.PidDualSense,
+            realtime1000Hz: false,
+            bluetoothMac: mac);
+        var feat20 = spoofServer.ResolveFeatureReport(0x20);
+        Assert.NotNull(feat20);
+        Assert.Equal(DualSenseDescriptors.FallbackFeature20DualSense, feat20);
+    }
 }

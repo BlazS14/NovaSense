@@ -17,6 +17,7 @@ public sealed unsafe class DualSenseBtSession : IDisposable
     private readonly IntPtr _readEvent;
     private readonly IntPtr _writeEvent;
     private readonly object _writeLock = new();
+    private readonly object _featureLock = new();
     private long _lastWriteWarnTicks;
 
     public ushort ProductId { get; }
@@ -166,23 +167,44 @@ public sealed unsafe class DualSenseBtSession : IDisposable
         return 0;
     }
 
+    public byte[]? TryGetFeatureReport(byte reportId)
+    {
+        if (_handle.IsInvalid || _handle.IsClosed)
+            return null;
+
+        int usbLen = DualSenseDescriptors.GetFeatureReportLength(reportId, IsEdge);
+        if (usbLen <= 0)
+            return null;
+
+        lock (_featureLock)
+        {
+            if (_handle.IsInvalid || _handle.IsClosed)
+                return null;
+
+            int bufLen = Math.Max(FeatureLength, usbLen + 4);
+            var buf = new byte[bufLen];
+            buf[0] = reportId;
+            if (!Win32Hid.HidD_GetFeature(_handle, buf, (uint)buf.Length))
+                return null;
+
+            // Keep exact USB report length including report ID byte 0 (strip trailing BT CRC-32 if present).
+            int take = Math.Min(usbLen, buf.Length);
+            var trimmed = new byte[take];
+            Array.Copy(buf, 0, trimmed, 0, take);
+            return trimmed;
+        }
+    }
+
     private void PrefetchFeatureReports()
     {
         // Reading 0x05 is essential on Bluetooth: it transitions the DualSense into full 0x31 input reporting!
-        byte[] ids = [0x05, 0x09, 0x20];
+        byte[] ids = IsEdge ? [0x05, 0x09, 0x20, 0x22] : [0x05, 0x09, 0x20];
         foreach (byte id in ids)
         {
-            int usbLen = DualSenseDescriptors.GetFeatureReportLength(id);
-            int bufLen = Math.Max(FeatureLength, usbLen + 4);
-            var buf = new byte[bufLen];
-            buf[0] = id;
-            if (Win32Hid.HidD_GetFeature(_handle, buf, (uint)buf.Length))
+            var feat = TryGetFeatureReport(id);
+            if (feat != null)
             {
-                // Keep exact USB report length including report ID byte 0 (strip trailing BT CRC-32 if present).
-                int take = Math.Min(usbLen, buf.Length);
-                var trimmed = new byte[take];
-                Array.Copy(buf, 0, trimmed, 0, take);
-                CachedFeatures[id] = trimmed;
+                CachedFeatures[id] = feat;
             }
             else
             {

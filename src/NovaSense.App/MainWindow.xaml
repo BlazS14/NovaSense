@@ -1095,6 +1095,7 @@
                                     <CheckBox x:Name="RumbleSynthCheck" Content="Synthesize Legacy Rumble as 58/155 Hz Haptics" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="PreventAudioStealCheck" Content="Prevent DualSense from Stealing Windows Default Audio/Mic" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="XInputFallbackCheck" Content="Enable Xbox 360 (XInput) Fallback via ViGEmBus" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+                                    <CheckBox x:Name="SpoofEdgeCheck" Content="Spoof DualSense Edge as Standard DualSense (0x0CE6)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="HidHideCheck" Content="Cloak Raw Bluetooth Pads via HidHide" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="RealtimeHzCheck" Content="Request 1000 Hz Virtual USB Polling (reconnect)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="AutoStartCheck" Content="Start Automatically with Windows" Checked="OnAutoStartChanged" Unchecked="OnAutoStartChanged" />

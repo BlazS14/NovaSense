@@ -183,6 +183,7 @@ public sealed class NovaSettings
     public double AudioToHapticsGain { get; set; } = 1.00; // 0.30..2.50
     public bool EnableRumbleSynth { get; set; } = true;
     public bool EnableXInputFallback { get; set; } = false; // Virtual Xbox 360 (XInput) via ViGEmBus for older games
+    public bool SpoofEdgeAsStandardDualSense { get; set; } = false; // Present DualSense Edge (0x0DF2) as Standard DualSense (0x0CE6) for games that only whitelist 0x0CE6
     public bool LowBatteryAlert { get; set; } = true;
     public int LowBatteryThresholdPercent { get; set; } = 20;
     public bool AutoStartWithWindows { get; set; } = false;

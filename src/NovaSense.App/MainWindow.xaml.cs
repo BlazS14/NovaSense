@@ -248,6 +248,7 @@ public partial class MainWindow : Window
             RumbleSynthCheck.IsChecked = s.EnableRumbleSynth;
             PreventAudioStealCheck.IsChecked = s.PreventDefaultAudioSteal;
             XInputFallbackCheck.IsChecked = s.EnableXInputFallback;
+            SpoofEdgeCheck.IsChecked = s.SpoofEdgeAsStandardDualSense;
             HidHideCheck.IsChecked = s.EnableHidHide;
             RealtimeHzCheck.IsChecked = s.Realtime1000Hz;
             AutoStartCheck.IsChecked = autoStart;
@@ -1318,6 +1319,7 @@ public partial class MainWindow : Window
                 "Install Nefarius ViGEmBus (free open-source driver) to use Xbox 360 fallback in older games.");
         }
         s.EnableXInputFallback = wantXInput;
+        s.SpoofEdgeAsStandardDualSense = SpoofEdgeCheck.IsChecked == true;
         s.EnableHidHide = HidHideCheck.IsChecked == true;
         s.Realtime1000Hz = RealtimeHzCheck.IsChecked == true;
         s.LowBatteryAlert = LowBatteryAlertCheck.IsChecked == true;

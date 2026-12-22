@@ -72,6 +72,29 @@ public static class DualSenseDescriptors
 
     public static readonly byte[] FallbackFeature22 = CreateZeroFeature(0x22, 64);
 
+    public static byte[] BuildFallbackFeature09(ulong bluetoothMac)
+    {
+        var buf = new byte[20];
+        buf[0] = 0x09;
+        // DualSense Feature Report 0x09 stores the 6-byte controller Bluetooth MAC in little-endian at bytes 1..6.
+        buf[1] = (byte)(bluetoothMac & 0xFF);
+        buf[2] = (byte)((bluetoothMac >> 8) & 0xFF);
+        buf[3] = (byte)((bluetoothMac >> 16) & 0xFF);
+        buf[4] = (byte)((bluetoothMac >> 24) & 0xFF);
+        buf[5] = (byte)((bluetoothMac >> 32) & 0xFF);
+        buf[6] = (byte)((bluetoothMac >> 40) & 0xFF);
+        // Hardware pairing capability header bytes present on genuine DualSense USB Feature 0x09.
+        buf[7] = 0x08;
+        buf[8] = 0x25;
+        return buf;
+    }
+
+    public static byte[]? CreateZeroFeatureReport(byte reportId, bool isEdge = false)
+    {
+        int len = GetFeatureReportLength(reportId, isEdge);
+        return len > 0 ? CreateZeroFeature(reportId, len) : null;
+    }
+
     private static byte[] CreateZeroFeature(byte reportId, int length)
     {
         var buf = new byte[length];
@@ -79,7 +102,7 @@ public static class DualSenseDescriptors
         return buf;
     }
 
-    public static int GetFeatureReportLength(byte reportId) => reportId switch
+    public static int GetFeatureReportLength(byte reportId, bool isEdge = false) => reportId switch
     {
         0x05 => 41,
         0x08 => 48,
@@ -90,6 +113,24 @@ public static class DualSenseDescriptors
         0x20 => 64,
         0x21 => 5,
         0x22 => 64,
+        0x80 => 64,
+        0x81 => 64,
+        0x82 => 10,
+        0x83 => 64,
+        0x84 => 64,
+        0x85 => 3,
+        0xA0 => 2,
+        0xE0 => 64,
+        0xF0 => 64,
+        0xF1 => 64,
+        0xF2 => isEdge ? 53 : 16,
+        0xF4 => 64,
+        0xF5 => 4,
+        // DualSense Edge (0x0DF2) onboard profile & extended diagnostic feature reports
+        >= 0x60 and <= 0x65 when isEdge => 64,
+        0x68 when isEdge => 64,
+        >= 0x70 and <= 0x7B when isEdge => 64,
+        >= 0xF6 and <= 0xF9 when isEdge => 64,
         _ => 0
     };
 

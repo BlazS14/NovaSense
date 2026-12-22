@@ -193,7 +193,12 @@ public sealed class NovaBridgeController : IDisposable
         lock (_slotsLock)
         {
             foreach (var slot in _slots)
-                slot?.MarkDirty();
+            {
+                if (slot == null) continue;
+                slot.MarkDirty();
+                if (slot.NeedsVirtualPidReconnect(_settings.SpoofEdgeAsStandardDualSense))
+                    slot.RequestReconnect("DualSense Edge PID mode changed");
+            }
         }
     }
 
@@ -456,6 +461,7 @@ public sealed class NovaBridgeController : IDisposable
             }
             slot.Dispose();
             PublishCombinedStatus();
+            NotifyDeviceTopologyChanged();
         }
     }
 
@@ -676,12 +682,26 @@ public sealed class NovaBridgeController : IDisposable
         private bool _loggedFirstLegacyRumble;
         private bool _wasNovaSenseForeground;
         private UsbIpServer? _usbServer;
+        private volatile ushort _activeVirtualPid;
+        private volatile bool _isSpoofingEdge;
+        private CancellationTokenSource? _reconnectCts;
 
         public int SlotIndex { get; }
         public string DevicePath => _bt.DevicePath;
         public ulong BluetoothMac => _bt.BluetoothMac;
         public string SerialKey => _bt.SerialKey;
         public bool IsGyroActive => _gyro.IsCurrentlyActive;
+
+        public bool NeedsVirtualPidReconnect(bool spoofEdge) =>
+            _bt.IsEdge &&
+            _activeVirtualPid != 0 &&
+            _activeVirtualPid != (spoofEdge ? DualSenseDescriptors.PidDualSense : _bt.ProductId);
+
+        public void RequestReconnect(string reason)
+        {
+            NovaLog.Info($"[P{SlotIndex + 1}] Re-attaching virtual USB controller ({reason})…");
+            try { _reconnectCts?.Cancel(); } catch { }
+        }
 
         public ActivePadSlot(NovaBridgeController owner, int slotIndex, DualSenseBtSession bt)
         {
@@ -806,7 +826,29 @@ public sealed class NovaBridgeController : IDisposable
             }
 
             int tcpPort = _owner._settings.TcpPort + SlotIndex;
-            _usbServer = new UsbIpServer(tcpPort, _bt.ProductId, _owner._settings.Realtime1000Hz, _bt.CachedFeatures, SlotIndex, _bt.SerialKey);
+            bool spoofEdge = _bt.IsEdge && _owner._settings.SpoofEdgeAsStandardDualSense;
+            ushort virtualPid = spoofEdge ? DualSenseDescriptors.PidDualSense : _bt.ProductId;
+            _activeVirtualPid = virtualPid;
+            _isSpoofingEdge = spoofEdge;
+
+            var featuresForUsb = new Dictionary<byte, byte[]>(_bt.CachedFeatures);
+            if (spoofEdge)
+            {
+                // Use authentic standard DualSense 0x20 hardware info when spoofing Edge as 0x0CE6
+                // while keeping real 0x05 IMU factory calibration and 0x09 Bluetooth MAC!
+                featuresForUsb.Remove(0x20);
+                NovaLog.Info($"[P{SlotIndex + 1}] Presenting DualSense Edge as Standard DualSense (PID 0x0CE6 spoof active).");
+            }
+
+            _usbServer = new UsbIpServer(
+                tcpPort,
+                virtualPid,
+                _owner._settings.Realtime1000Hz,
+                featuresForUsb,
+                SlotIndex,
+                _bt.SerialKey,
+                bluetoothMac: _bt.BluetoothMac,
+                liveFeatureProvider: id => (spoofEdge && id == 0x20) ? null : _bt.TryGetFeatureReport(id));
             _usbServer.GameOutputReportReceived += raw =>
             {
                 if (raw.Length >= 33 && raw[0] == 0x02)
@@ -857,6 +899,7 @@ public sealed class NovaBridgeController : IDisposable
             };
 
             using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _reconnectCts = sessionCts;
 
             // Start USB/IP TCP listener immediately and run usbip.exe attach asynchronously so a game
             // already running in the background can NEVER block LEDs, 5-LED bar, trackpad, gyro, or HID input!
@@ -1066,7 +1109,7 @@ public sealed class NovaBridgeController : IDisposable
 
             try
             {
-                while (!ct.IsCancellationRequested)
+                while (!sessionCts.Token.IsCancellationRequested)
                 {
                     int n = _bt.ReadReport(readBuf, 100);
                     if (n < 0)
@@ -1180,6 +1223,7 @@ public sealed class NovaBridgeController : IDisposable
             }
             finally
             {
+                _reconnectCts = null;
                 sessionCts.Cancel();
                 try { await outputTask; } catch { }
                 try { await attachTask; } catch { }
@@ -1201,7 +1245,9 @@ public sealed class NovaBridgeController : IDisposable
                 IsConnected = true,
                 IsUsbAttached = (_isUsbAttached || (_usbServer?.IsClientConnected ?? false)) && (_usbServer?.IsClientConnected ?? false),
                 UsbPort = _usbPort > 0 ? _usbPort : (_usbServer?.AttachedPort ?? 0),
-                ControllerName = _bt.IsEdge ? "DualSense Edge" : "DualSense Wireless",
+                ControllerName = _bt.IsEdge
+                    ? (_isSpoofingEdge ? "DualSense Edge (0x0CE6 Spoof)" : "DualSense Edge")
+                    : "DualSense Wireless",
                 MacAddress = _bt.MacFormatted,
                 BatteryPercent = st.BatteryPercent,
                 IsCharging = st.IsCharging,

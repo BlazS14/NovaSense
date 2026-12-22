@@ -36,6 +36,9 @@ public sealed class UsbIpServer : IDisposable
     private readonly byte[] _configDesc;
     private readonly byte[] _hidReportDesc;
     private readonly Dictionary<byte, byte[]> _featureCache = new();
+    private readonly object _featureLock = new();
+    private readonly HashSet<byte> _loggedFeatureIds = new();
+    private readonly Func<byte, byte[]?>? _liveFeatureProvider;
 
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
@@ -61,7 +64,9 @@ public sealed class UsbIpServer : IDisposable
         bool realtime1000Hz,
         IReadOnlyDictionary<byte, byte[]>? cachedFeatures = null,
         int slotIndex = 0,
-        string? serialNumber = null)
+        string? serialNumber = null,
+        ulong bluetoothMac = 0,
+        Func<byte, byte[]?>? liveFeatureProvider = null)
     {
         _port = tcpPort;
         _pid = pid;
@@ -69,12 +74,14 @@ public sealed class UsbIpServer : IDisposable
         _devNum = (uint)(slotIndex + 1);
         _busId = $"1-{_devNum}";
         _serialNumber = string.IsNullOrWhiteSpace(serialNumber) ? null : serialNumber;
+        _liveFeatureProvider = liveFeatureProvider;
         _deviceDesc = DualSenseDescriptors.BuildDeviceDescriptor(pid, _serialNumber != null);
         _configDesc = DualSenseDescriptors.BuildConfigDescriptor(pid, realtime1000Hz);
         _hidReportDesc = DualSenseDescriptors.GetHidReportDescriptor(pid);
 
-        // Seed safe hardware defaults, then overlay real fetched BT feature reports.
+        // Seed safe hardware defaults (including valid 0x09 MAC report), then overlay real fetched BT feature reports.
         _featureCache[0x05] = (byte[])DualSenseDescriptors.FallbackFeature05.Clone();
+        _featureCache[0x09] = DualSenseDescriptors.BuildFallbackFeature09(bluetoothMac);
         _featureCache[0x20] = pid == DualSenseDescriptors.PidDualSenseEdge
             ? (byte[])DualSenseDescriptors.FallbackFeature20Edge.Clone()
             : (byte[])DualSenseDescriptors.FallbackFeature20DualSense.Clone();
@@ -88,6 +95,58 @@ public sealed class UsbIpServer : IDisposable
                     _featureCache[kv.Key] = (byte[])kv.Value.Clone();
             }
         }
+    }
+
+    /// <summary>
+    /// Resolves a HID Feature report for USB GET_REPORT (Feature):
+    /// 1) Returns cached prefetched BT feature report if present.
+    /// 2) Fetches live from the Bluetooth controller on demand (e.g. DualSense Edge onboard profile reports 0x60..0x7B).
+    /// 3) Falls back to a properly-sized zeroed report for any declared HID feature ID instead of STALLing the game/SDK.
+    /// </summary>
+    public byte[]? ResolveFeatureReport(byte reportId)
+    {
+        lock (_featureLock)
+        {
+            if (_featureCache.TryGetValue(reportId, out var cached))
+                return cached;
+        }
+
+        byte[]? live = null;
+        if (_liveFeatureProvider != null)
+        {
+            try { live = _liveFeatureProvider(reportId); } catch { }
+        }
+
+        if (live != null && live.Length > 0)
+        {
+            lock (_featureLock)
+            {
+                _featureCache[reportId] = live;
+                if (_loggedFeatureIds.Add(reportId))
+                    NovaLog.Info($"Served live BT Feature 0x{reportId:X2} ({live.Length}B) to USB host (PID 0x{_pid:X4}).");
+            }
+            return live;
+        }
+
+        bool isEdge = _pid == DualSenseDescriptors.PidDualSenseEdge;
+        var zeroFallback = DualSenseDescriptors.CreateZeroFeatureReport(reportId, isEdge);
+        if (zeroFallback != null)
+        {
+            lock (_featureLock)
+            {
+                _featureCache[reportId] = zeroFallback;
+                if (_loggedFeatureIds.Add(reportId))
+                    NovaLog.Info($"USB host queried uncached Feature 0x{reportId:X2} (PID 0x{_pid:X4}); replying with {zeroFallback.Length}B default report.");
+            }
+            return zeroFallback;
+        }
+
+        lock (_featureLock)
+        {
+            if (_loggedFeatureIds.Add(reportId))
+                NovaLog.Warn($"USB host queried undeclared Feature 0x{reportId:X2} (PID 0x{_pid:X4}); returning STALL.");
+        }
+        return null;
     }
 
     public void StartListening(CancellationToken outerCt)
@@ -381,7 +440,8 @@ public sealed class UsbIpServer : IDisposable
         if (bmRequestType == 0xA1 && bRequest == 0x01 && (wValue >> 8) == 0x03)
         {
             byte reportId = (byte)(wValue & 0xFF);
-            if (_featureCache.TryGetValue(reportId, out var feat))
+            var feat = ResolveFeatureReport(reportId);
+            if (feat != null)
             {
                 SendControlReply(seqnum, feat, wLength);
             }
