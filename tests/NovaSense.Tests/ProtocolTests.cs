@@ -92,10 +92,17 @@ public sealed class ProtocolTests
         Assert.False(fault.IsCharging);
         Assert.True(fault.IsChargeFault);
 
-        bt[p + 52] = 0x28; // True Full status (0x2)
+        bt[p + 52] = 0x28; // Battery-care charge hold at level 8 -> stays 85% PLUGGED IN (not fake 100%)
+        Assert.True(DualSenseInputState.TryParse(bt, out var hold));
+        Assert.Equal(85, hold.BatteryPercent);
+        Assert.False(hold.IsBatteryFull);
+        Assert.True(hold.IsPluggedInHold);
+
+        bt[p + 52] = 0x2A; // True 100% Full (status=0x2, level=10)
         Assert.True(DualSenseInputState.TryParse(bt, out var full));
         Assert.Equal(100, full.BatteryPercent);
         Assert.True(full.IsBatteryFull);
+        Assert.False(full.IsPluggedInHold);
         Assert.False(full.IsCharging);
     }
 

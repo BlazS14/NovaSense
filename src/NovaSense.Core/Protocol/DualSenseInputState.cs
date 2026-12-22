@@ -58,6 +58,7 @@ public sealed record DualSenseInputState
     public int BatteryPercent { get; init; }
     public bool IsCharging { get; init; }
     public bool IsBatteryFull { get; init; }
+    public bool IsPluggedInHold { get; init; }
     public bool IsChargeFault { get; init; }
     public bool HeadphonesPlugged { get; init; }
 
@@ -108,15 +109,16 @@ public sealed record DualSenseInputState
 
         byte batByte = report[p + 52];
         int rawLevel = batByte & 0x0F;            // 0..10 capacity bucket
-        int chargeStatus = (batByte >> 4) & 0x0F; // 4-bit enum: 0=discharging, 1=charging, 2=full, A/B=voltage/temp fault
+        int chargeStatus = (batByte >> 4) & 0x0F; // 4-bit enum: 0=discharging, 1=charging, 2=full/charge-hold, A/B=fault
         bool isCharging = chargeStatus == 0x1;
-        bool isFull = chargeStatus == 0x2;
+        // Sony's PMIC sends status 0x2 with rawLevel 8 (0x28) when plugged in above ~80-85% (battery care hold).
+        // Only treat it as genuinely 100% Full when rawLevel reaches 10 (0x2A); otherwise report the real bucket %.
+        bool isFull = chargeStatus == 0x2 && rawLevel >= 10;
+        bool isPluggedInHold = chargeStatus == 0x2 && rawLevel < 10;
         bool isChargeFault = chargeStatus is 0xA or 0xB;
-        int percent = isFull
+        int percent = isFull || rawLevel >= 10
             ? 100
             : Math.Clamp(rawLevel * 10 + 5, 0, 100);
-        if (rawLevel >= 10)
-            percent = 100;
 
         bool headphonesPlugged = (report[p + 53] & 0x01) != 0;
 
@@ -157,6 +159,7 @@ public sealed record DualSenseInputState
             BatteryPercent = percent,
             IsCharging = isCharging,
             IsBatteryFull = isFull,
+            IsPluggedInHold = isPluggedInHold,
             IsChargeFault = isChargeFault,
             HeadphonesPlugged = headphonesPlugged
         };

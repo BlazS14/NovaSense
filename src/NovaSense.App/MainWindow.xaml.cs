@@ -255,10 +255,13 @@ public partial class MainWindow : Window
         BatteryStateText.Text = !snap.IsConnected ? ""
             : snap.IsChargeFault ? "CHARGER FAULT"
             : snap.IsFull ? "FULL"
+            : snap.IsPluggedInHold ? "PLUGGED IN"
             : snap.IsCharging ? "CHARGING"
             : "";
         BatteryStateText.Foreground = new SolidColorBrush(
-            snap.IsChargeFault ? Color.FromRgb(251, 191, 36) : Color.FromRgb(52, 211, 153));
+            snap.IsChargeFault ? Color.FromRgb(251, 191, 36)
+            : snap.IsPluggedInHold ? Color.FromRgb(34, 211, 238)
+            : Color.FromRgb(52, 211, 153));
         BatteryEtaText.Text = snap.IsConnected ? snap.EstimatedTimeRemaining : "";
         BatteryBar.Value = snap.IsConnected ? snap.BatteryPercent : 0;
         BatteryBar.Foreground = new SolidColorBrush(

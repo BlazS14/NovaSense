@@ -23,6 +23,7 @@ public sealed record ControllerSlotSnapshot
     public int BatteryPercent { get; init; }
     public bool IsCharging { get; init; }
     public bool IsFull { get; init; }
+    public bool IsPluggedInHold { get; init; }
     public bool IsChargeFault { get; init; }
     public string EstimatedTimeRemaining { get; init; } = "";
     public bool HeadphonesPlugged { get; init; }
@@ -57,6 +58,7 @@ public sealed record BridgeStatusSnapshot
     public int BatteryPercent { get; init; }
     public bool IsCharging { get; init; }
     public bool IsFull { get; init; }
+    public bool IsPluggedInHold { get; init; }
     public bool IsChargeFault { get; init; }
     public string EstimatedTimeRemaining { get; init; } = "";
     public bool HeadphonesPlugged { get; init; }
@@ -371,6 +373,7 @@ public sealed class NovaBridgeController : IDisposable
             BatteryPercent = primarySnap?.BatteryPercent ?? 0,
             IsCharging = primarySnap?.IsCharging ?? false,
             IsFull = primarySnap?.IsFull ?? false,
+            IsPluggedInHold = primarySnap?.IsPluggedInHold ?? false,
             IsChargeFault = primarySnap?.IsChargeFault ?? false,
             EstimatedTimeRemaining = primarySnap?.EstimatedTimeRemaining ?? "",
             HeadphonesPlugged = primarySnap?.HeadphonesPlugged ?? false,
@@ -885,6 +888,7 @@ public sealed class NovaBridgeController : IDisposable
                 BatteryPercent = st.BatteryPercent,
                 IsCharging = st.IsCharging,
                 IsFull = st.IsBatteryFull,
+                IsPluggedInHold = st.IsPluggedInHold,
                 IsChargeFault = st.IsChargeFault,
                 EstimatedTimeRemaining = eta,
                 HeadphonesPlugged = st.HeadphonesPlugged,
@@ -913,6 +917,7 @@ public sealed class NovaBridgeController : IDisposable
         {
             if (st.IsChargeFault) return "Check USB-C cable/charger";
             if (st.IsBatteryFull) return "Fully Charged";
+            if (st.IsPluggedInHold) return "Plugged in (battery care hold)";
             if (st.IsCharging) return "Charging via USB-C";
             if (_initialBatteryPercent > st.BatteryPercent && _initialBatteryTicks > 0)
             {
