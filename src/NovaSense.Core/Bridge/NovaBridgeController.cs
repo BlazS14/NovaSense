@@ -261,7 +261,7 @@ public sealed class NovaBridgeController : IDisposable
                 // device or unrelated wired-only controllers!) so games don't fight over LEDs/inputs.
                 SyncDuplicateChargingUsbCloaking(allCandidates);
 
-                await Task.Delay(1100, ct);
+                await Task.Delay(450, ct);
             }
             catch (OperationCanceledException)
             {
@@ -338,10 +338,13 @@ public sealed class NovaBridgeController : IDisposable
             }
         }
 
-        // Uncloak any duplicate USB-C charging instance IDs that were unplugged or whose Bluetooth slot ended
+        // Keep duplicate USB-C charging device cloaked across cable unplug/replug cycles while the
+        // Bluetooth pad is still active! Otherwise replugging lets a running game grab the physical
+        // USB HID within milliseconds before the next poll can re-cloak it.
+        // Only uncloak when the Bluetooth controller disconnects (or NovaSense exits via Dispose).
         foreach (var kv in _cloakedDuplicateUsb.ToList())
         {
-            if (!presentUsbIds.Contains(kv.Key) || !activeMacs.Contains(kv.Value))
+            if (!activeMacs.Contains(kv.Value))
             {
                 _hidHide.UncloakDevice(kv.Key);
                 _cloakedDuplicateUsb.Remove(kv.Key);
