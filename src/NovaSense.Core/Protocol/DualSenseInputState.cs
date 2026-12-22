@@ -188,7 +188,8 @@ public sealed record DualSenseInputState
 
     /// <summary>
     /// Translates a Bluetooth 0x31 report (78B) into a USB 0x01 report (64B).
-    /// Optionally masks touchpad inputs when trackpad mode is active and applies stick deadzone/curve shaping.
+    /// Optionally masks touchpad inputs when trackpad mode is active, suppresses PS-chord buttons
+    /// so couch shortcuts never leak into games/overlays, and applies stick curves + seamless gyro aiming.
     /// </summary>
     public static int TranslateBtToUsb01(
         ReadOnlySpan<byte> btReport,
@@ -196,7 +197,8 @@ public sealed record DualSenseInputState
         bool maskTouchpad,
         NovaSettings? shapingSettings = null,
         double gyroStickX = 0.0,
-        double gyroStickY = 0.0)
+        double gyroStickY = 0.0,
+        bool maskPsChordButtons = false)
     {
         if (usbOut.Length < 64)
             throw new ArgumentException("USB input buffer must be at least 64 bytes.", nameof(usbOut));
@@ -234,11 +236,40 @@ public sealed record DualSenseInputState
 
         if (gyroStickX != 0.0 || gyroStickY != 0.0)
         {
-            // Blend gyro aiming additively onto the virtual DualSense Right Stick
-            double rx = (usbOut[3] - 128.0) / 127.5 + gyroStickX;
-            double ry = (usbOut[4] - 128.0) / 127.5 + gyroStickY;
+            // Combine physical right stick + raw gyro delta FIRST, then apply anti-deadzone ONLY to the
+            // combined vector so thumb + gyro aiming never produces a sudden step jump!
+            double physX = (usbOut[3] - 128.0) / 127.5;
+            double physY = (usbOut[4] - 128.0) / 127.5;
+            double rx = physX + gyroStickX;
+            double ry = physY + gyroStickY;
+            double mag = Math.Sqrt(rx * rx + ry * ry);
+            double adz = shapingSettings != null
+                ? Math.Clamp(shapingSettings.GyroStickAntiDeadzone, 0.0, 0.40)
+                : 0.0;
+            if (adz > 0.001 && mag > 0.002)
+            {
+                double physMag = Math.Sqrt(physX * physX + physY * physY);
+                if (physMag < adz)
+                {
+                    // Smoothly boost out of the game's internal stick deadzone when thumb isn't already past it
+                    double clampedMag = Math.Min(1.0, mag);
+                    double boostedMag = adz + clampedMag * (1.0 - adz);
+                    double scale = boostedMag / mag;
+                    rx *= scale;
+                    ry *= scale;
+                }
+            }
             usbOut[3] = (byte)Math.Clamp((int)Math.Round(128.0 + Math.Clamp(rx, -1.0, 1.0) * 127.5), 0, 255);
             usbOut[4] = (byte)Math.Clamp((int)Math.Round(128.0 + Math.Clamp(ry, -1.0, 1.0) * 127.5), 0, 255);
+        }
+
+        if (maskPsChordButtons)
+        {
+            // Suppress PS button (usb[10] bit 0x01) + chord partner buttons (D-Pad neutral=8, face buttons, L1/R1/Create/Options)
+            // so couch shortcuts (PS+L1 Alt+Tab, PS+D-Pad volume, PS+Options power-off) never leak into games or overlays!
+            usbOut[8] = 0x08;                          // Neutral D-Pad (8) + clear Square/Cross/Circle/Triangle
+            usbOut[9] &= unchecked((byte)~0x33);       // Clear L1(0x01), R1(0x02), Create(0x10), Options(0x20)
+            usbOut[10] &= unchecked((byte)~0x01);      // Clear PS button (0x01)
         }
 
         if (maskTouchpad)

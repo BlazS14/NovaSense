@@ -139,6 +139,10 @@ public sealed class AppProfile
     public bool Enabled { get; set; } = true;
     public bool? TouchpadMouseEnabled { get; set; }
     public bool? GyroMouseEnabled { get; set; }
+    public GyroOutputMode? GyroOutputMode { get; set; }
+    public GyroActivationMode? GyroActivation { get; set; }
+    public double? GyroSensitivityX { get; set; }
+    public double? GyroSensitivityY { get; set; }
     public LightbarMode? LightbarMode { get; set; }
     public byte? LightbarR { get; set; }
     public byte? LightbarG { get; set; }
@@ -148,6 +152,11 @@ public sealed class AppProfile
     public TriggerEffectPreset? LeftTriggerPreset { get; set; }
     public TriggerEffectPreset? RightTriggerPreset { get; set; }
     public bool? YieldToGameTriggers { get; set; }
+    public StickResponseCurve? LeftStickCurve { get; set; }
+    public StickResponseCurve? RightStickCurve { get; set; }
+    public double? HapticsGain { get; set; }
+    public bool? AudioToHapticsEnabled { get; set; }
+    public bool? EnableXInputFallback { get; set; }
 
     public string NormalizedProcessName =>
         Path.GetFileNameWithoutExtension(ProcessName.Trim()).ToLowerInvariant();
@@ -167,9 +176,13 @@ public sealed class NovaSettings
     public MultiPadAudioPolicy MultiPadAudioPolicy { get; set; } = MultiPadAudioPolicy.AutoSmartBandwidth;
     public bool Realtime1000Hz { get; set; } = false;
     public bool EnableHidHide { get; set; } = true;
+    public bool PreventDefaultAudioSteal { get; set; } = true;
     public bool EnableAudioHaptics { get; set; } = true;
     public double HapticsGain { get; set; } = 1.00; // 0.50..2.50 (50%..250% wireless HD haptics intensity)
+    public bool AudioToHapticsEnabled { get; set; } = false; // WASAPI loopback bass/impact -> HD haptics fallback
+    public double AudioToHapticsGain { get; set; } = 1.00; // 0.30..2.50
     public bool EnableRumbleSynth { get; set; } = true;
+    public bool EnableXInputFallback { get; set; } = false; // Virtual Xbox 360 (XInput) via ViGEmBus for older games
     public bool LowBatteryAlert { get; set; } = true;
     public int LowBatteryThresholdPercent { get; set; } = 20;
     public bool AutoStartWithWindows { get; set; } = false;
@@ -321,6 +334,7 @@ public sealed class NovaSettings
         TcpPort = Math.Clamp(TcpPort, 1024, 65000);
         MaxControllers = Math.Clamp(MaxControllers, 1, 5);
         HapticsGain = Math.Clamp(HapticsGain, 0.50, 2.50);
+        AudioToHapticsGain = Math.Clamp(AudioToHapticsGain, 0.30, 2.50);
         LightbarBrightness = Math.Clamp(LightbarBrightness, 0, 100);
         BreathingSpeedHz = Math.Clamp(BreathingSpeedHz, 0.2, 2.0);
         RainbowSpeedHz = Math.Clamp(RainbowSpeedHz, 0.05, 1.0);

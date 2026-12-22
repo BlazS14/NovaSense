@@ -54,7 +54,7 @@ public sealed class TrayController : IDisposable
         };
         menu.Items.Add(_touchpadItem);
 
-        _gyroItem = new ToolStripMenuItem("Gyro-to-Mouse Aiming")
+        _gyroItem = new ToolStripMenuItem("6-Axis Gyro Aiming")
         {
             CheckOnClick = false,
             Checked = _bridge.Settings.GyroMouseEnabled
@@ -148,7 +148,8 @@ public sealed class TrayController : IDisposable
 
     public void Update(BridgeStatusSnapshot snap)
     {
-        _notifyIcon.Icon = _renderer.Render(snap.IsConnected, snap.BatteryPercent, snap.IsCharging, snap.IsTouchpadMouseEnabled);
+        bool pluggedIn = snap.IsCharging || snap.IsFull || snap.IsPluggedInHold;
+        _notifyIcon.Icon = _renderer.Render(snap.IsConnected, snap.BatteryPercent, snap.IsCharging, snap.IsTouchpadMouseEnabled, pluggedIn);
         _touchpadItem.Checked = snap.IsTouchpadMouseEnabled;
         _gyroItem.Checked = _bridge.Settings.GyroMouseEnabled;
         _autoStartItem.Checked = StartupRegistry.IsEnabled();
@@ -161,7 +162,10 @@ public sealed class TrayController : IDisposable
             return;
         }
 
-        string chg = snap.IsFull ? " (Full)" : snap.IsCharging ? " (Charging)" : "";
+        string chg = snap.IsFull ? " (Full)"
+            : snap.IsPluggedInHold ? " (Plugged In)"
+            : snap.IsCharging ? " (Charging)"
+            : "";
         string pads = snap.ConnectedCount > 1 ? $" [{snap.ConnectedCount} pads]" : "";
         _statusItem.Text = $"P{snap.SelectedSlotIndex + 1} {snap.ControllerName} — {snap.PollingRateHz} Hz{pads}";
         _batteryItem.Text = $"Battery: {snap.BatteryPercent}%{chg} {snap.EstimatedTimeRemaining}";

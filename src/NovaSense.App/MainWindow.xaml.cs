@@ -70,6 +70,7 @@ public partial class MainWindow : Window
         MultiPadPolicyCombo.ItemsSource = Enum.GetValues<MultiPadAudioPolicy>();
 
         SyncFromSettings();
+        RefreshRunningAppsList();
         RefreshDriverHealth();
         ApplyStatus(_bridge.CurrentStatus);
 
@@ -135,6 +136,8 @@ public partial class MainWindow : Window
             QuickGyroCheck.IsChecked = s.GyroMouseEnabled;
             QuickMicSyncCheck.IsChecked = s.SyncWindowsMicMute;
             QuickAudioHapticsCheck.IsChecked = s.EnableAudioHaptics;
+            QuickAudioToHapticsCheck.IsChecked = s.AudioToHapticsEnabled;
+            QuickXInputCheck.IsChecked = s.EnableXInputFallback;
             HapticsGainSlider.Value = s.HapticsGain;
             HapticsGainVal.Text = $"{(int)Math.Round(s.HapticsGain * 100)}%";
             bool autoStart = StartupRegistry.IsEnabled();
@@ -239,7 +242,12 @@ public partial class MainWindow : Window
 
             // Diagnostics & System
             AudioHapticsCheck.IsChecked = s.EnableAudioHaptics;
+            AudioToHapticsCheck.IsChecked = s.AudioToHapticsEnabled;
+            LoopbackGainSlider.Value = s.AudioToHapticsGain;
+            LoopbackGainVal.Text = $"{(int)Math.Round(s.AudioToHapticsGain * 100)}%";
             RumbleSynthCheck.IsChecked = s.EnableRumbleSynth;
+            PreventAudioStealCheck.IsChecked = s.PreventDefaultAudioSteal;
+            XInputFallbackCheck.IsChecked = s.EnableXInputFallback;
             HidHideCheck.IsChecked = s.EnableHidHide;
             RealtimeHzCheck.IsChecked = s.Realtime1000Hz;
             AutoStartCheck.IsChecked = autoStart;
@@ -304,15 +312,30 @@ public partial class MainWindow : Window
             : snap.BatteryPercent <= 50 ? Color.FromRgb(251, 191, 36)
             : Color.FromRgb(52, 211, 153));
 
-        UsbStatusText.Text = snap.IsUsbAttached ? $"USB/IP: Port {snap.UsbPort} (480 Mbps)" : "USB/IP: Waiting";
+        UsbStatusText.Text = snap.IsUsbAttached
+            ? (snap.IsXInputActive ? $"USB/IP: Port {snap.UsbPort} + XInput" : $"USB/IP: Port {snap.UsbPort} (480 Mbps)")
+            : (snap.IsXInputActive ? "XInput: Active" : "USB/IP: Waiting");
         HidHideStatusText.Text = $"HidHide: {snap.HidHideStatus}";
         AudioStatusText.Text = snap.IsSpeakerStreaming
             ? "HD Haptics + Speaker LIVE"
-            : snap.IsHapticsStreaming
-                ? (snap.UsingCompact33Mode ? "Compact 0x33 Haptics LIVE" : "HD Haptics LIVE")
-                : "Haptics: Standby";
+            : snap.IsLoopbackHapticsActive
+                ? "Audio→Haptics LIVE"
+                : snap.IsHapticsStreaming
+                    ? (snap.UsingCompact33Mode ? "Compact 0x33 Haptics LIVE" : "HD Haptics LIVE")
+                    : "Haptics: Standby";
         BtBandwidthBadge.Text = $"BT: {snap.AudioBandwidthLabel}";
         MacSubtitleText.Text = snap.IsConnected ? snap.MacAddress : "";
+
+        // Gyro Calibration status readout
+        if (GyroCalStatusText != null)
+        {
+            CalibrateGyroBtn.IsEnabled = snap.IsConnected && !snap.IsGyroCalibrating;
+            GyroCalStatusText.Text = !snap.IsConnected ? "Connect controller to calibrate"
+                : snap.IsGyroCalibrating ? "Calibrating… hold controller still on desk (1s)"
+                : snap.HasGyroDeskCalibration ? "Calibrated: Factory 0x05 + Desk Zeroed"
+                : snap.HasGyroFactoryCalibration ? "Factory 0x05 calibration active"
+                : "Uncalibrated (click to zero drift)";
+        }
 
         // Lightbar & 5 Physical Player LED Preview (mirrors hardware breathing dimmer when charging!)
         LightPreviewBorder.Background = new SolidColorBrush(Color.FromRgb(snap.ActiveLightR, snap.ActiveLightG, snap.ActiveLightB));
@@ -536,8 +559,19 @@ public partial class MainWindow : Window
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             info.Children.Add(new TextBlock { Text = $"{profile.Name}  ({profile.NormalizedProcessName}.exe)", FontSize = 12.5, FontWeight = FontWeights.SemiBold });
-            string summary = $"Trackpad: {(profile.TouchpadMouseEnabled == true ? "ON" : "OFF")} • Gyro: {(profile.GyroMouseEnabled == true ? "ON" : "OFF")} • Lightbar: {profile.LightbarMode} • L2/R2: {profile.LeftTriggerPreset}/{profile.RightTriggerPreset}";
-            info.Children.Add(new TextBlock { Text = summary, FontSize = 11, Foreground = (Brush)FindResource("TextSecondary") });
+            var tags = new List<string>
+            {
+                $"Trackpad: {(profile.TouchpadMouseEnabled == true ? "ON" : "OFF")}",
+                $"Gyro: {(profile.GyroMouseEnabled == true ? (profile.GyroOutputMode?.ToString() ?? "ON") : "OFF")}"
+            };
+            if (profile.HapticsGain.HasValue)
+                tags.Add($"Haptics: {(int)Math.Round(profile.HapticsGain.Value * 100)}%");
+            if (profile.AudioToHapticsEnabled == true)
+                tags.Add("Audio→Haptics: ON");
+            if (profile.EnableXInputFallback == true)
+                tags.Add("XInput: ON");
+            tags.Add($"L2/R2: {profile.LeftTriggerPreset?.ToString() ?? "Default"}/{profile.RightTriggerPreset?.ToString() ?? "Default"}");
+            info.Children.Add(new TextBlock { Text = string.Join(" • ", tags), FontSize = 11, Foreground = (Brush)FindResource("TextSecondary"), TextWrapping = TextWrapping.Wrap });
             Grid.SetColumn(info, 1);
 
             var delBtn = new Button
@@ -573,6 +607,8 @@ public partial class MainWindow : Window
             : report.HidHideInstalled ? Color.FromRgb(251, 191, 36)
             : Color.FromRgb(251, 113, 133));
         HidHideHealthText.Text = $"HidHide: {report.HidHideDetails}";
+        ViGEmHealthDot.Fill = new SolidColorBrush(report.ViGEmInstalled ? Color.FromRgb(52, 211, 153) : Color.FromRgb(100, 114, 143));
+        ViGEmHealthText.Text = $"ViGEmBus (Optional): {report.ViGEmDetails}";
         DotNetHealthText.Text = $".NET Runtime: {report.DotNetVersion}";
 
         if (MissingDriversBanner != null)
@@ -666,6 +702,15 @@ public partial class MainWindow : Window
         s.GyroMouseEnabled = QuickGyroCheck.IsChecked == true;
         s.SyncWindowsMicMute = QuickMicSyncCheck.IsChecked == true;
         s.EnableAudioHaptics = QuickAudioHapticsCheck.IsChecked == true;
+        s.AudioToHapticsEnabled = QuickAudioToHapticsCheck.IsChecked == true;
+        bool wantXInput = QuickXInputCheck.IsChecked == true;
+        if (wantXInput && !s.EnableXInputFallback && !NovaSense.Core.VirtualPad.ViGEmXInputBridge.IsDriverInstalled())
+        {
+            ((App)System.Windows.Application.Current).ShowTrayNotification(
+                "ViGEmBus Required for XInput Fallback",
+                "Install Nefarius ViGEmBus (free open-source driver) to use Xbox 360 fallback in older games.");
+        }
+        s.EnableXInputFallback = wantXInput;
         s.Save();
         SyncFromSettings();
         _bridge.NotifySettingsChanged();
@@ -967,6 +1012,14 @@ public partial class MainWindow : Window
         GyroAntiDzVal.Text = $"{(int)Math.Round(GyroAntiDzSlider.Value * 100)}%";
     }
 
+    private void OnCalibrateGyroClick(object sender, RoutedEventArgs e)
+    {
+        if (!_bridge.CalibrateGyroOnDesk())
+        {
+            GyroCalStatusText.Text = "Connect a DualSense controller first.";
+        }
+    }
+
     private void OnPowerSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_loading || IdleOffVal == null) return;
@@ -1152,6 +1205,55 @@ public partial class MainWindow : Window
         _bridge.NotifySettingsChanged();
     }
 
+    private void RefreshRunningAppsList()
+    {
+        if (RunningAppsCombo == null) return;
+        var skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "novasense", "explorer", "textinputhost", "applicationframehost", "shellexperiencehost", "searchhost"
+        };
+        var items = new List<string>();
+        try
+        {
+            foreach (var p in Process.GetProcesses())
+            {
+                try
+                {
+                    if (p.MainWindowHandle != IntPtr.Zero && !string.IsNullOrWhiteSpace(p.ProcessName) && !skip.Contains(p.ProcessName))
+                    {
+                        string title = p.MainWindowTitle;
+                        string entry = string.IsNullOrWhiteSpace(title)
+                            ? p.ProcessName
+                            : $"{p.ProcessName} — {(title.Length > 34 ? title[..34] + "…" : title)}";
+                        items.Add(entry);
+                    }
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+
+        items = items.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        _loading = true;
+        RunningAppsCombo.ItemsSource = items;
+        RunningAppsCombo.SelectedIndex = -1;
+        _loading = false;
+    }
+
+    private void OnRefreshRunningAppsClick(object sender, RoutedEventArgs e) => RefreshRunningAppsList();
+
+    private void OnRunningAppSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || RunningAppsCombo.SelectedItem is not string chosen || string.IsNullOrWhiteSpace(chosen))
+            return;
+        int sep = chosen.IndexOf(" — ", StringComparison.Ordinal);
+        string proc = sep > 0 ? chosen[..sep].Trim() : chosen.Trim();
+        string title = sep > 0 ? chosen[(sep + 3)..].Trim().TrimEnd('…') : proc;
+        NewProfileProcBox.Text = proc;
+        NewProfileNameBox.Text = string.IsNullOrWhiteSpace(title) ? proc : title;
+    }
+
     private void OnAddProfileClick(object sender, RoutedEventArgs e)
     {
         string proc = NewProfileProcBox.Text.Trim();
@@ -1166,6 +1268,10 @@ public partial class MainWindow : Window
             Enabled = true,
             TouchpadMouseEnabled = s.TouchpadMouseEnabled,
             GyroMouseEnabled = s.GyroMouseEnabled,
+            GyroOutputMode = s.GyroOutputMode,
+            GyroActivation = s.GyroActivation,
+            GyroSensitivityX = s.GyroSensitivityX,
+            GyroSensitivityY = s.GyroSensitivityY,
             LightbarMode = s.LightbarMode,
             LightbarR = s.LightbarR,
             LightbarG = s.LightbarG,
@@ -1174,10 +1280,25 @@ public partial class MainWindow : Window
             YieldToGamePlayerLeds = s.YieldToGamePlayerLeds,
             LeftTriggerPreset = s.LeftTriggerPreset,
             RightTriggerPreset = s.RightTriggerPreset,
-            YieldToGameTriggers = s.YieldToGameTriggers
+            YieldToGameTriggers = s.YieldToGameTriggers,
+            LeftStickCurve = s.LeftStickCurve,
+            RightStickCurve = s.RightStickCurve,
+            HapticsGain = s.HapticsGain,
+            AudioToHapticsEnabled = s.AudioToHapticsEnabled,
+            EnableXInputFallback = s.EnableXInputFallback
         });
         s.Save();
         RebuildProfileList();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnLoopbackGainChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (LoopbackGainVal != null)
+            LoopbackGainVal.Text = $"{(int)Math.Round(LoopbackGainSlider.Value * 100)}%";
+        if (_loading) return;
+        _bridge.Settings.AudioToHapticsGain = Math.Round(LoopbackGainSlider.Value, 2);
+        _bridge.Settings.Save();
         _bridge.NotifySettingsChanged();
     }
 
@@ -1186,14 +1307,28 @@ public partial class MainWindow : Window
         if (_loading) return;
         var s = _bridge.Settings;
         s.EnableAudioHaptics = AudioHapticsCheck.IsChecked == true;
+        s.AudioToHapticsEnabled = AudioToHapticsCheck.IsChecked == true;
         s.EnableRumbleSynth = RumbleSynthCheck.IsChecked == true;
+        s.PreventDefaultAudioSteal = PreventAudioStealCheck.IsChecked == true;
+        bool wantXInput = XInputFallbackCheck.IsChecked == true;
+        if (wantXInput && !s.EnableXInputFallback && !NovaSense.Core.VirtualPad.ViGEmXInputBridge.IsDriverInstalled())
+        {
+            ((App)System.Windows.Application.Current).ShowTrayNotification(
+                "ViGEmBus Required for XInput Fallback",
+                "Install Nefarius ViGEmBus (free open-source driver) to use Xbox 360 fallback in older games.");
+        }
+        s.EnableXInputFallback = wantXInput;
         s.EnableHidHide = HidHideCheck.IsChecked == true;
         s.Realtime1000Hz = RealtimeHzCheck.IsChecked == true;
         s.LowBatteryAlert = LowBatteryAlertCheck.IsChecked == true;
         s.StartMinimizedToTray = StartMinCheck.IsChecked == true;
         s.AutoUpdateEnabled = AutoUpdateCheck.IsChecked == true;
         s.Save();
+        _loading = true;
         QuickAudioHapticsCheck.IsChecked = s.EnableAudioHaptics;
+        QuickAudioToHapticsCheck.IsChecked = s.AudioToHapticsEnabled;
+        QuickXInputCheck.IsChecked = s.EnableXInputFallback;
+        _loading = false;
         _bridge.NotifySettingsChanged();
     }
 

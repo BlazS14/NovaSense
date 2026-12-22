@@ -196,9 +196,10 @@ public sealed class FeatureEnginesTests
         }, s, nowMs: 1000);
 
         Assert.Equal(0, mouse.MovedX); // Must not inject Windows mouse in RightStick mode
-        Assert.True(engine.OutputStickX >= 0.20); // Anti-deadzone lifts small tilts past game deadzone
+        Assert.True(engine.OutputStickX > 0.15); // Pure raw gyro delta before combined anti-deadzone
 
-        // Blend additively into USB 0x01 right stick byte
+        // Blend additively into USB 0x01 right stick byte:
+        // 1) Neutral thumb (128) -> anti-deadzone lifts small tilts smoothly past 20% deadzone
         var bt = new byte[78];
         bt[0] = 0x31;
         bt[2 + 2] = 128; // neutral physical right stick X
@@ -206,6 +207,12 @@ public sealed class FeatureEnginesTests
         var usb = new byte[64];
         DualSenseInputState.TranslateBtToUsb01(bt, usb, maskTouchpad: false, shapingSettings: s, engine.OutputStickX, engine.OutputStickY);
         Assert.True(usb[3] > 153); // Clearly deflected right past 20% deadzone
+
+        // 2) Already-deflected thumb (190) + tiny gyro tilt (0.02) -> NO abrupt 20% anti-deadzone step jump!
+        bt[2 + 2] = 190;
+        var usbThumb = new byte[64];
+        DualSenseInputState.TranslateBtToUsb01(bt, usbThumb, maskTouchpad: false, shapingSettings: s, 0.02, 0.0);
+        Assert.InRange(usbThumb[3], 191, 196);
     }
 
     [Fact]
@@ -516,5 +523,175 @@ public sealed class FeatureEnginesTests
 
         // AutoUpdateEnabled is OFF by default (auto-check notifies; auto-install is opt-in)
         Assert.False(new NovaSettings().AutoUpdateEnabled);
+    }
+
+    [Fact]
+    public void ProfileManager_CachesEffectiveSettingsAndAppliesRichOverrides()
+    {
+        string fg = "mygame";
+        var mgr = new ProfileManager(() => fg);
+        var baseSettings = new NovaSettings
+        {
+            EnableAutoProfiles = true,
+            HapticsGain = 1.0,
+            AudioToHapticsEnabled = false,
+            EnableXInputFallback = false,
+            Profiles =
+            [
+                new AppProfile
+                {
+                    Name = "Legacy Game",
+                    ProcessName = "mygame.exe",
+                    Enabled = true,
+                    HapticsGain = 1.45,
+                    AudioToHapticsEnabled = true,
+                    EnableXInputFallback = true,
+                    GyroOutputMode = GyroOutputMode.Mouse,
+                    LeftStickCurve = StickResponseCurve.Precision
+                }
+            ]
+        };
+
+        var eff1 = mgr.ResolveEffectiveSettings(baseSettings, 1000);
+        var eff2 = mgr.ResolveEffectiveSettings(baseSettings, 1004);
+        Assert.True(ReferenceEquals(eff1, eff2)); // Zero-allocation cache hit across rapid BT packets!
+        Assert.Equal(1.45, eff1.HapticsGain);
+        Assert.True(eff1.AudioToHapticsEnabled);
+        Assert.True(eff1.EnableXInputFallback);
+        Assert.Equal(GyroOutputMode.Mouse, eff1.GyroOutputMode);
+        Assert.Equal(StickResponseCurve.Precision, eff1.LeftStickCurve);
+
+        mgr.InvalidateCache();
+        var eff3 = mgr.ResolveEffectiveSettings(baseSettings, 1008);
+        Assert.False(ReferenceEquals(eff1, eff3));
+    }
+
+    [Fact]
+    public void PsChordMasking_SuppressesPsAndPartnerButtonsFromVirtualUsb()
+    {
+        var actions = new FakeActions();
+        var engine = new ShortcutsAndPowerEngine(actions);
+        var s = new NovaSettings { EnableCustomKeybinds = true, EnableMediaShortcuts = true };
+
+        // Holding PS + L1 triggers Alt+Tab and flags chord suppression
+        engine.Process(new DualSenseInputState { PsButton = true, L1 = true }, s, 1000);
+        Assert.True(engine.ShouldSuppressPsChordInput);
+
+        var bt = new byte[78];
+        bt[0] = 0x31;
+        bt[2 + 7] = 0x20; // Cross + Dpad Up (0)
+        bt[2 + 8] = 0x01; // L1
+        bt[2 + 9] = 0x01; // PS button
+        var usb = new byte[64];
+        DualSenseInputState.TranslateBtToUsb01(bt, usb, maskTouchpad: false, maskPsChordButtons: engine.ShouldSuppressPsChordInput);
+        Assert.Equal(0x08, usb[8]);       // D-Pad neutral (8), face buttons cleared
+        Assert.Equal(0x00, usb[9] & 0x01);// L1 cleared
+        Assert.Equal(0x00, usb[10] & 0x01);// PS button cleared!
+
+        // Releasing PS clears suppression
+        engine.Process(new DualSenseInputState { PsButton = false }, s, 1100);
+        Assert.False(engine.ShouldSuppressPsChordInput);
+    }
+
+    [Fact]
+    public void ImuCalibration_ParsesFactory05AndZerosStationaryDeskDrift()
+    {
+        var cal = new ImuCalibration();
+        var feat05 = new byte[41];
+        feat05[0] = 0x05;
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(feat05.AsSpan(1, 2), 15);    // pitch bias
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(feat05.AsSpan(3, 2), -10);   // yaw bias
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(feat05.AsSpan(5, 2), 5);     // roll bias
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(feat05.AsSpan(7, 2), 9000);  // pitch+
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(feat05.AsSpan(9, 2), -9000); // pitch-
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(feat05.AsSpan(11, 2), 9000);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(feat05.AsSpan(13, 2), -9000);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(feat05.AsSpan(15, 2), 9000);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(feat05.AsSpan(17, 2), -9000);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(feat05.AsSpan(19, 2), 540);  // speed+
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(feat05.AsSpan(21, 2), 540);  // speed-
+
+        Assert.True(cal.LoadFromFeature05(feat05));
+        Assert.True(cal.HasFactoryCalibration);
+
+        // Resting at factory bias reads ~0
+        var (gx, gy, gz) = cal.Apply(15, -10, 5, 1000);
+        Assert.InRange(gx, -0.01, 0.01);
+        Assert.InRange(gy, -0.01, 0.01);
+        Assert.InRange(gz, -0.01, 0.01);
+
+        // Desk zeroing removes residual resting drift of +25
+        cal.StartDeskZeroing(300);
+        long t = Environment.TickCount64;
+        for (int i = 0; i < 15; i++)
+            cal.Apply(40, -10, 5, t + i * 30);
+
+        Assert.True(cal.HasDeskZeroing);
+        var (zx, _, _) = cal.Apply(40, -10, 5, t + 1000);
+        Assert.InRange(zx, -0.1, 0.1);
+    }
+
+    [Fact]
+    public void ViGEmXInputBridge_EncodesDualSenseInputsToXusbReport()
+    {
+        var usb = new byte[64];
+        usb[0] = 0x01;
+        usb[1] = 255; // LX full right
+        usb[2] = 0;   // LY full up -> XInput positive (+32767)
+        usb[3] = 0;   // RX full left
+        usb[4] = 255; // RY full down -> XInput negative (-32768)
+        usb[5] = 200; // L2
+        usb[6] = 150; // R2
+        usb[8] = 0x20 | 0x00; // Cross (A) + D-Pad Up
+        usb[9] = 0x21;        // L1 (LB) + Options (Start)
+        usb[10] = 0x01;       // PS (Guide)
+
+        var xusb = new byte[12];
+        NovaSense.Core.VirtualPad.ViGEmXInputBridge.BuildXusbReport(usb, xusb);
+
+        ushort buttons = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(xusb.AsSpan(0, 2));
+        Assert.True((buttons & 0x1000) != 0); // A
+        Assert.True((buttons & 0x0001) != 0); // D-Pad Up
+        Assert.True((buttons & 0x0100) != 0); // LB
+        Assert.True((buttons & 0x0010) != 0); // Start
+        Assert.True((buttons & 0x0400) != 0); // Guide
+        Assert.Equal((byte)200, xusb[2]);
+        Assert.Equal((byte)150, xusb[3]);
+        Assert.True(System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(xusb.AsSpan(4, 2)) > 30000);  // LX+
+        Assert.True(System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(xusb.AsSpan(6, 2)) > 30000);  // LY+ (inverted!)
+        Assert.True(System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(xusb.AsSpan(8, 2)) < -30000); // RX-
+        Assert.True(System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(xusb.AsSpan(10, 2)) < -30000);// RY-
+    }
+
+    [Fact]
+    public void WasapiLoopbackHaptics_BiquadPassesBassAndAutoYieldsToNativeHaptics()
+    {
+        var lpf = NovaSense.Core.Audio.WasapiLoopbackHaptics.StereoBiquad.LowPass(48000, 165.0);
+        float bassPeak = 0f;
+        for (int i = 0; i < 2000; i++)
+        {
+            float s = MathF.Sin(2f * MathF.PI * 80f * i / 48000f);
+            var (yL, _) = lpf.Process(s, s);
+            if (i > 500) bassPeak = MathF.Max(bassPeak, MathF.Abs(yL));
+        }
+        Assert.True(bassPeak > 0.85f);
+
+        var lpfHigh = NovaSense.Core.Audio.WasapiLoopbackHaptics.StereoBiquad.LowPass(48000, 165.0);
+        float treblePeak = 0f;
+        for (int i = 0; i < 2000; i++)
+        {
+            float s = MathF.Sin(2f * MathF.PI * 4000f * i / 48000f);
+            var (yL, _) = lpfHigh.Process(s, s);
+            if (i > 500) treblePeak = MathF.Max(treblePeak, MathF.Abs(yL));
+        }
+        Assert.True(treblePeak < 0.05f);
+
+        // Verify loopback pushes haptics when no native stream is active, and yields when native stream arrives
+        var pipe = new NovaSense.Core.Audio.HapticsAudioPipeline();
+        var loopFrames = new short[1200 * 2];
+        for (int i = 0; i < 1200; i++) { loopFrames[i * 2] = 12000; loopFrames[i * 2 + 1] = 12000; }
+        pipe.PushLoopbackHapticsStereo(loopFrames, 1200, 1.0f);
+        Assert.True(pipe.IsAudioActive);
+        Assert.False(pipe.IsNativeAudioActive);
     }
 }

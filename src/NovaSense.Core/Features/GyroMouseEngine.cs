@@ -38,8 +38,19 @@ public sealed class GyroMouseEngine
     /// </summary>
     public double OutputStickY { get; private set; }
 
-    public bool Process(DualSenseInputState input, NovaSettings settings, long? nowMs = null)
+    public bool Process(DualSenseInputState input, NovaSettings settings, long? nowMs = null, ImuCalibration? calibration = null)
     {
+        long ts = nowMs ?? Environment.TickCount64;
+
+        // Always feed calibration (so 1-second desk zeroing completes even if gyro activation trigger isn't held!)
+        double gx = input.GyroX;
+        double gy = input.GyroY;
+        double gz = input.GyroZ;
+        if (calibration != null)
+        {
+            (gx, gy, gz) = calibration.Apply(input.GyroX, input.GyroY, input.GyroZ, ts);
+        }
+
         if (!settings.GyroMouseEnabled)
         {
             Reset();
@@ -61,7 +72,6 @@ public sealed class GyroMouseEngine
             return false;
         }
 
-        long ts = nowMs ?? Environment.TickCount64;
         if (!_wasActive)
         {
             _smoothX = 0;
@@ -89,19 +99,19 @@ public sealed class GyroMouseEngine
             if (aMag > 500.0)
             {
                 double inv = 1.0 / aMag;
-                rawX = -(input.GyroX * ax * inv + input.GyroY * ay * inv + input.GyroZ * az * inv);
+                rawX = -(gx * ax * inv + gy * ay * inv + gz * az * inv);
             }
             else
             {
-                rawX = -input.GyroY;
+                rawX = -gy;
             }
         }
         else
         {
-            rawX = -input.GyroY;
+            rawX = -gy;
         }
 
-        double rawY = -input.GyroX; // Pitch up (+GyroX) -> aim up (negative Y)
+        double rawY = -gx; // Pitch up (+GyroX) -> aim up (negative Y)
 
         double dz = settings.GyroDeadzone;
         double mag = Math.Sqrt(rawX * rawX + rawY * rawY);
@@ -117,14 +127,18 @@ public sealed class GyroMouseEngine
             rawY *= scale;
         }
 
-        double alpha = 1.0 - Math.Clamp(settings.GyroSmoothing, 0.0, 0.85);
+        // dt-normalized exponential smoothing (consistent feel across 250 Hz, 500 Hz, and 800 Hz BT polling!)
+        double smooth = Math.Clamp(settings.GyroSmoothing, 0.0, 0.85);
+        double alpha = smooth <= 0.001
+            ? 1.0
+            : 1.0 - Math.Pow(smooth, nowMs.HasValue ? (dtMs / 4.0) : 1.0);
         _smoothX += alpha * (rawX - _smoothX);
         _smoothY += alpha * (rawY - _smoothY);
 
         if (settings.GyroOutputMode == GyroOutputMode.RightStick)
         {
-            // Map DualSense angular velocity (~16.4 LSB per deg/s) to right-stick deflection [-1..+1].
-            // At 1.0x sensitivity, ~90 deg/s wrist turn saturates full stick deflection.
+            // Output pure gyro right-stick delta [-1..+1]; TranslateBtToUsb01 blends it with the physical
+            // right stick FIRST and applies anti-deadzone to the combined vector so thumb + gyro aiming has zero jump!
             const double stickScale = 1.0 / 1450.0;
             double sx = _smoothX * stickScale * settings.GyroSensitivityX;
             double sy = _smoothY * stickScale * settings.GyroSensitivityY;
@@ -132,12 +146,8 @@ public sealed class GyroMouseEngine
 
             if (sMag > 0.002)
             {
-                double adz = Math.Clamp(settings.GyroStickAntiDeadzone, 0.0, 0.40);
-                double clampedMag = Math.Min(1.0, sMag);
-                double boostedMag = adz + clampedMag * (1.0 - adz);
-                double factor = boostedMag / sMag;
-                OutputStickX = Math.Clamp(sx * factor, -1.0, 1.0);
-                OutputStickY = Math.Clamp(sy * factor, -1.0, 1.0);
+                OutputStickX = Math.Clamp(sx, -1.0, 1.0);
+                OutputStickY = Math.Clamp(sy, -1.0, 1.0);
             }
             else
             {

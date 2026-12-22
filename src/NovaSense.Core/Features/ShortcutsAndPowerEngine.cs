@@ -116,6 +116,7 @@ public sealed class ShortcutsAndPowerEngine
 
     private bool _prevMute;
     private bool _muteUsedInChord;
+    private bool _psUsedInChord;
     private bool _pttKeyHeld;
     private PushToTalkKeyChoice _heldPttKey;
     private MicButtonMode _lastMicMode = MicButtonMode.ToggleWindowsMic;
@@ -125,6 +126,11 @@ public sealed class ShortcutsAndPowerEngine
     public bool IsMicMuted => _isMicMuted;
     public bool IsPushToTalkTransmitting => _pttKeyHeld || (_lastMicMode == MicButtonMode.PushToTalkWindowsMic && !_isMicMuted);
     public int IdleSeconds { get; private set; }
+    /// <summary>
+    /// True while a PS-button shortcut chord (e.g. PS+L1, PS+D-Pad, PS+Options) is being held or fired,
+    /// telling the virtual USB bridge to suppress PS + chord partner buttons so games/overlays never see them.
+    /// </summary>
+    public bool ShouldSuppressPsChordInput { get; private set; }
 
     public event Action<string>? PowerOffRequested;
     public event Action<bool>? MicMuteChanged;
@@ -230,8 +236,14 @@ public sealed class ShortcutsAndPowerEngine
         }
 
         // 2. Quick Power-Off Chord: Hold PS + Options for 1.5 seconds
+        if (!input.PsButton)
+            _psUsedInChord = false;
+
+        bool psPartnerDown = false;
         if (settings.EnablePowerOffChord && input.PsButton && input.Options)
         {
+            psPartnerDown = true;
+            _psUsedInChord = true;
             if (_powerOffChordStartTicks == 0)
                 _powerOffChordStartTicks = nowTicks;
             else if (!_powerOffTriggered && (nowTicks - _powerOffChordStartTicks) >= 1500)
@@ -239,6 +251,7 @@ public sealed class ShortcutsAndPowerEngine
                 _powerOffTriggered = true;
                 ReleasePttIfHeld();
                 PowerOffRequested?.Invoke("Quick power-off chord (PS + Options)");
+                ShouldSuppressPsChordInput = true;
                 return;
             }
         }
@@ -260,6 +273,12 @@ public sealed class ShortcutsAndPowerEngine
                 {
                     if (bind.Chord is ControllerChord.MuteL1 or ControllerChord.MuteR1)
                         _muteUsedInChord = true;
+                    if (bind.Chord is ControllerChord.PsL1 or ControllerChord.PsR1 or ControllerChord.PsSquare
+                        or ControllerChord.PsCircle or ControllerChord.PsTriangle or ControllerChord.PsCross)
+                    {
+                        psPartnerDown = true;
+                        _psUsedInChord = true;
+                    }
 
                     if (!_chordDownSince.TryGetValue(bind.Chord, out long since))
                     {
@@ -298,6 +317,12 @@ public sealed class ShortcutsAndPowerEngine
             bool psRight = input.PsButton && input.DpadRight;
             bool psCross = input.PsButton && input.Cross;
             bool psCreate = input.PsButton && input.Create;
+
+            if (psUp || psDown || psLeft || psRight || psCross || psCreate)
+            {
+                psPartnerDown = true;
+                _psUsedInChord = true;
+            }
 
             if (psUp && (!_prevPsUp || nowTicks - _lastVolumeRepeatTicks >= 160))
             {
@@ -435,6 +460,7 @@ public sealed class ShortcutsAndPowerEngine
                 break;
         }
 
+        ShouldSuppressPsChordInput = input.PsButton && (psPartnerDown || _psUsedInChord);
         _prevMute = input.MuteButton;
     }
 

@@ -33,6 +33,7 @@ public sealed class HapticsAudioPipeline
 
     private readonly IOpusEncoder? _encoder;
     private long _lastAudioTicks;
+    private long _lastNativeAudioTicks;
     private long _lastPushTicks;
     private long _lastSpeakerTicks;
     private long _testPulseStartTicks;
@@ -83,6 +84,13 @@ public sealed class HapticsAudioPipeline
 
     public bool IsAudioActive =>
         Environment.TickCount64 - Interlocked.Read(ref _lastAudioTicks) < 280;
+
+    /// <summary>
+    /// True while a game is actively streaming native 4-channel USB DualSense haptics/speaker audio
+    /// (used to auto-pause WASAPI loopback Audio-to-Haptics so native DualSense games are never mixed).
+    /// </summary>
+    public bool IsNativeAudioActive =>
+        Environment.TickCount64 - Interlocked.Read(ref _lastNativeAudioTicks) < 500;
 
     public bool IsSpeakerActive =>
         _encoder != null &&
@@ -153,9 +161,56 @@ public sealed class HapticsAudioPipeline
         long now = Environment.TickCount64;
         Interlocked.Exchange(ref _lastPushTicks, now);
         if (anyHap || anySpk)
+        {
             Interlocked.Exchange(ref _lastAudioTicks, now);
+            Interlocked.Exchange(ref _lastNativeAudioTicks, now);
+        }
         if (anySpk)
             Interlocked.Exchange(ref _lastSpeakerTicks, now);
+    }
+
+    /// <summary>
+    /// Feeds stereo 48 kHz bass/impact frames from WASAPI Loopback Audio-to-Haptics mode.
+    /// Automatically yields whenever a game streams native 4-channel DualSense USB audio!
+    /// </summary>
+    public void PushLoopbackHapticsStereo(ReadOnlySpan<short> stereo48k, int frameCount, float loopbackGain = 1.0f)
+    {
+        if (frameCount <= 0 || IsNativeAudioActive)
+            return;
+
+        float g = Math.Clamp(loopbackGain, 0.25f, 3.0f);
+        bool anyHap = false;
+        int maxL = 0, maxR = 0;
+
+        lock (_lock)
+        {
+            for (int i = 0; i < frameCount; i++)
+            {
+                short l = (short)Math.Clamp((int)MathF.Round(stereo48k[i * 2] * g), short.MinValue, short.MaxValue);
+                short r = (short)Math.Clamp((int)MathF.Round(stereo48k[i * 2 + 1] * g), short.MinValue, short.MaxValue);
+                int aL = Math.Abs((int)l);
+                int aR = Math.Abs((int)r);
+                if (aL > 90 || aR > 90) anyHap = true;
+                if (aL > maxL) maxL = aL;
+                if (aR > maxR) maxR = aR;
+                PushSample(_hapRing, ref _hapWrite, ref _hapRead, ref _hapCount, l, r);
+            }
+
+            const int maxBacklog = 3840;
+            while (_hapCount > maxBacklog)
+            {
+                _hapRead = (_hapRead + 1) % RingCapacityFrames;
+                _hapCount--;
+            }
+        }
+
+        _hapPeakL = MathF.Min(1f, maxL / 26000f) * 0.45f + _hapPeakL * 0.55f;
+        _hapPeakR = MathF.Min(1f, maxR / 26000f) * 0.45f + _hapPeakR * 0.55f;
+
+        long now = Environment.TickCount64;
+        Interlocked.Exchange(ref _lastPushTicks, now);
+        if (anyHap)
+            Interlocked.Exchange(ref _lastAudioTicks, now);
     }
 
     private static void PushSample(short[] ring, ref int write, ref int read, ref int count, short l, short r)

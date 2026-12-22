@@ -9,6 +9,7 @@ using NovaSense.Core.Logging;
 using NovaSense.Core.Native;
 using NovaSense.Core.Protocol;
 using NovaSense.Core.UsbIp;
+using NovaSense.Core.VirtualPad;
 
 namespace NovaSense.Core.Bridge;
 
@@ -46,6 +47,11 @@ public sealed record ControllerSlotSnapshot
     public double GyroOutputStickX { get; init; }
     public double GyroOutputStickY { get; init; }
     public bool HasExternalWriterConflict { get; init; }
+    public bool IsGyroCalibrating { get; init; }
+    public bool HasGyroFactoryCalibration { get; init; }
+    public bool HasGyroDeskCalibration { get; init; }
+    public bool IsLoopbackHapticsActive { get; init; }
+    public bool IsXInputActive { get; init; }
     public DualSenseInputState? LiveInput { get; init; }
 }
 
@@ -96,6 +102,11 @@ public sealed record BridgeStatusSnapshot
     public double GyroOutputStickY { get; init; }
     public bool HasExternalWriterConflict { get; init; }
     public bool HasDuplicateUsbWriterConflict { get; init; }
+    public bool IsGyroCalibrating { get; init; }
+    public bool HasGyroFactoryCalibration { get; init; }
+    public bool HasGyroDeskCalibration { get; init; }
+    public bool IsLoopbackHapticsActive { get; init; }
+    public bool IsXInputActive { get; init; }
     public DualSenseInputState? LiveInput { get; init; }
     public IReadOnlyList<ControllerSlotSnapshot> Slots { get; init; } = [];
 }
@@ -117,6 +128,8 @@ public sealed class NovaBridgeController : IDisposable
     private readonly NovaSettings _settings;
     private readonly HidHideService _hidHide = new();
     private readonly ProfileManager _profiles = new();
+    private readonly AudioDefaultDeviceGuard _audioGuard = new();
+    private readonly WasapiLoopbackHaptics _loopbackHaptics = new();
     private readonly ConcurrentDictionary<string, ActivePadSlot> _activeByPath = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ulong> _cloakedDuplicateUsb = new(StringComparer.OrdinalIgnoreCase);
     private readonly ActivePadSlot?[] _slots = new ActivePadSlot?[MaxSupportedSlots];
@@ -146,6 +159,18 @@ public sealed class NovaBridgeController : IDisposable
     public NovaBridgeController(NovaSettings settings)
     {
         _settings = settings;
+        _loopbackHaptics.HapticsFramesCaptured += (stereo48k, frameCount) =>
+        {
+            var eff = _profiles.ResolveEffectiveSettings(_settings, Environment.TickCount64);
+            if (!eff.EnableAudioHaptics || !eff.AudioToHapticsEnabled)
+                return;
+            float gain = (float)eff.AudioToHapticsGain;
+            lock (_slotsLock)
+            {
+                for (int i = 0; i < MaxSupportedSlots; i++)
+                    _slots[i]?.PushLoopbackHaptics(stereo48k, frameCount, gain);
+            }
+        };
     }
 
     public void Start()
@@ -154,6 +179,8 @@ public sealed class NovaBridgeController : IDisposable
             return;
 
         Win32Hid.timeBeginPeriod(1);
+        if (_settings.PreventDefaultAudioSteal)
+            _audioGuard.SnapshotCurrentNonDualSenseDefaults();
         _cts = new CancellationTokenSource();
         _discoveryLoop = Task.Run(() => DiscoveryLoopAsync(_cts.Token), _cts.Token);
         _uiLoop = Task.Run(() => UiBroadcastLoopAsync(_cts.Token), _cts.Token);
@@ -162,6 +189,7 @@ public sealed class NovaBridgeController : IDisposable
 
     public void NotifySettingsChanged()
     {
+        _profiles.InvalidateCache();
         lock (_slotsLock)
         {
             foreach (var slot in _slots)
@@ -202,6 +230,14 @@ public sealed class NovaBridgeController : IDisposable
     {
         var slot = GetSlotOrFirst(slotIndex ?? _selectedSlotIndex);
         slot?.TriggerHapticsTestPulse();
+    }
+
+    public bool CalibrateGyroOnDesk(int? slotIndex = null)
+    {
+        var slot = GetSlotOrFirst(slotIndex ?? _selectedSlotIndex);
+        if (slot == null) return false;
+        slot.StartGyroDeskCalibration();
+        return true;
     }
 
     public bool PowerOffSlot(int? slotIndex = null)
@@ -475,6 +511,13 @@ public sealed class NovaBridgeController : IDisposable
         var effectiveSettings = _profiles.ResolveEffectiveSettings(_settings, Environment.TickCount64);
         int selectedIdx = primary?.SlotIndex ?? 0;
 
+        // Dynamically manage shared WASAPI Audio-to-Haptics loopback capture
+        bool wantLoopback = connectedCount > 0 && effectiveSettings.EnableAudioHaptics && effectiveSettings.AudioToHapticsEnabled;
+        if (wantLoopback && !_loopbackHaptics.IsRunning)
+            _loopbackHaptics.Start();
+        else if (!wantLoopback && _loopbackHaptics.IsRunning)
+            _loopbackHaptics.Stop();
+
         string bwLabel = connectedCount == 0
             ? "Standby"
             : totalKbps < 900
@@ -531,6 +574,11 @@ public sealed class NovaBridgeController : IDisposable
             GyroOutputStickY = primarySnap?.GyroOutputStickY ?? 0.0,
             HasExternalWriterConflict = slotSnaps.Any(s => s.HasExternalWriterConflict),
             HasDuplicateUsbWriterConflict = _hasDuplicateUsbWriterConflict,
+            IsGyroCalibrating = primarySnap?.IsGyroCalibrating ?? false,
+            HasGyroFactoryCalibration = primarySnap?.HasGyroFactoryCalibration ?? false,
+            HasGyroDeskCalibration = primarySnap?.HasGyroDeskCalibration ?? false,
+            IsLoopbackHapticsActive = primarySnap?.IsLoopbackHapticsActive ?? false,
+            IsXInputActive = primarySnap?.IsXInputActive ?? false,
             LiveInput = primarySnap?.LiveInput,
             Slots = slotSnaps
         };
@@ -567,6 +615,7 @@ public sealed class NovaBridgeController : IDisposable
                 _slots[i] = null;
             }
         }
+        _loopbackHaptics.Dispose();
         _hidHide.Dispose();
         Win32Hid.timeEndPeriod(1);
         _cts?.Dispose();
@@ -581,8 +630,11 @@ public sealed class NovaBridgeController : IDisposable
         private readonly DualSenseTriggers _triggers = new();
         private readonly TouchpadMouseEngine _touchpad = new();
         private readonly GyroMouseEngine _gyro = new();
+        private readonly ImuCalibration _imuCal = new();
         private readonly ShortcutsAndPowerEngine _shortcuts = new();
         private readonly HapticsAudioPipeline _audio = new();
+        private readonly ViGEmXInputBridge _vigem = new();
+        private bool _vigemWarnedMissing;
 
         private readonly object _usbPayloadLock = new();
         private readonly byte[] _lastGameUsbPayload47 = new byte[47];
@@ -636,6 +688,19 @@ public sealed class NovaBridgeController : IDisposable
             _owner = owner;
             SlotIndex = slotIndex;
             _bt = bt;
+
+            if (_bt.CachedFeatures.TryGetValue(0x05, out var feat05) && _imuCal.LoadFromFeature05(feat05))
+                NovaLog.Info($"[P{SlotIndex + 1}] Loaded Sony factory 0x05 IMU gyro calibration.");
+
+            _imuCal.DeskCalibrationCompleted += () =>
+            {
+                _lightbar.TriggerFlash(52, 211, 153, 350);
+                _stateDirty = true;
+                NovaLog.Info($"[P{SlotIndex + 1}] Gyro desk zeroing complete.");
+                _owner.NotificationRequested?.Invoke($"Player {SlotIndex + 1} gyro drift calibrated!");
+            };
+
+            _vigem.RumbleReceived += (large, small) => _audio.SetLegacyRumble(large, small);
 
             _touchpad.EnabledToggledByChord += enabled =>
             {
@@ -699,6 +764,19 @@ public sealed class NovaBridgeController : IDisposable
         {
             _audio.TriggerTestPulse(480);
             _stateDirty = true;
+        }
+
+        public void StartGyroDeskCalibration()
+        {
+            _imuCal.StartDeskZeroing(1000);
+            _lightbar.TriggerFlash(0, 210, 255, 1000);
+            _stateDirty = true;
+            NovaLog.Info($"[P{SlotIndex + 1}] Calibrating gyro drift (keep controller still on desk for 1 second)…");
+        }
+
+        public void PushLoopbackHaptics(short[] stereo48k, int frameCount, float gain)
+        {
+            _audio.PushLoopbackHapticsStereo(stereo48k, frameCount, gain);
         }
 
         public bool RequestPowerOff(string reason)
@@ -788,6 +866,8 @@ public sealed class NovaBridgeController : IDisposable
                 _isUsbAttached = true;
             };
             _usbServer.StartListening(sessionCts.Token);
+            if (_owner._settings.PreventDefaultAudioSteal)
+                _owner._audioGuard.SnapshotCurrentNonDualSenseDefaults();
             var attachTask = Task.Run(async () =>
             {
                 try
@@ -796,6 +876,8 @@ public sealed class NovaBridgeController : IDisposable
                     _isUsbAttached = attached;
                     if (_usbServer.AttachedPort > 0)
                         _usbPort = _usbServer.AttachedPort;
+                    if (attached && _owner._settings.PreventDefaultAudioSteal)
+                        _ = _owner._audioGuard.GuardAfterAttachAsync(sessionCts.Token);
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception ex)
@@ -1032,9 +1114,9 @@ public sealed class NovaBridgeController : IDisposable
                         maskTouch = mouseActive && eff.SuppressTouchpadInGames;
                     }
 
-                    if (controlsDesktop || eff.GyroOutputMode == GyroOutputMode.RightStick)
+                    if (controlsDesktop || eff.GyroOutputMode == GyroOutputMode.RightStick || _imuCal.IsDeskCalibrating)
                     {
-                        _gyro.Process(parsed, eff, now);
+                        _gyro.Process(parsed, eff, now, _imuCal);
                     }
 
                     // Idle auto-sleep & power-off chord run independently per pad; media/mic shortcuts only on active desktop controller
@@ -1046,11 +1128,33 @@ public sealed class NovaBridgeController : IDisposable
                         SyncWindowsMicMute = false
                     }, now);
 
+                    // Dynamically plug/unplug optional Xbox 360 (XInput) ViGEmBus fallback per effective profile
+                    if (eff.EnableXInputFallback)
+                    {
+                        if (!_vigem.IsActive && !_vigemWarnedMissing)
+                        {
+                            if (!_vigem.TryStart((uint)(SlotIndex + 1)))
+                            {
+                                _vigemWarnedMissing = true;
+                                NovaLog.Warn($"[P{SlotIndex + 1}] XInput Fallback enabled, but ViGEmBus driver is not installed.");
+                            }
+                        }
+                    }
+                    else
+                    {
+                        _vigemWarnedMissing = false;
+                        if (_vigem.IsActive)
+                            _vigem.Stop();
+                    }
+
                     if (DualSenseInputState.TranslateBtToUsb01(
                         readBuf.AsSpan(0, n), usbBuf, maskTouch, eff,
-                        _gyro.OutputStickX, _gyro.OutputStickY) == 64)
+                        _gyro.OutputStickX, _gyro.OutputStickY,
+                        maskPsChordButtons: _shortcuts.ShouldSuppressPsChordInput) == 64)
                     {
                         _usbServer.PushInputReport(usbBuf);
+                        if (_vigem.IsActive)
+                            _vigem.SubmitFromDualSenseUsb01(usbBuf);
                     }
 
                     if (eff.LowBatteryAlert && !parsed.IsCharging && parsed.BatteryPercent <= eff.LowBatteryThresholdPercent)
@@ -1125,6 +1229,11 @@ public sealed class NovaBridgeController : IDisposable
                 GyroOutputStickX = _gyro.OutputStickX,
                 GyroOutputStickY = _gyro.OutputStickY,
                 HasExternalWriterConflict = _bt.HasExternalWriterConflict,
+                IsGyroCalibrating = _imuCal.IsDeskCalibrating,
+                HasGyroFactoryCalibration = _imuCal.HasFactoryCalibration,
+                HasGyroDeskCalibration = _imuCal.HasDeskZeroing,
+                IsLoopbackHapticsActive = _owner._loopbackHaptics.IsRunning && !_audio.IsNativeAudioActive && _audio.IsAudioActive,
+                IsXInputActive = _vigem.IsActive,
                 LiveInput = st
             };
         }
@@ -1152,6 +1261,7 @@ public sealed class NovaBridgeController : IDisposable
 
         public void Dispose()
         {
+            try { _vigem.Dispose(); } catch { }
             try { _usbServer?.Dispose(); } catch { }
             try { _bt.Dispose(); } catch { }
         }

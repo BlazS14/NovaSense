@@ -11,7 +11,9 @@ public sealed record DriverHealthReport(
     bool HidHideInstalled,
     string HidHideDetails,
     string DotNetVersion,
-    bool NeedsReboot = false)
+    bool NeedsReboot = false,
+    bool ViGEmInstalled = false,
+    string ViGEmDetails = "Not installed (optional for XInput fallback)")
 {
     public bool AllInstalled => UsbIpInstalled && HidHideInstalled;
     public bool AllReady => UsbIpInstalled && HidHideInstalled && !NeedsReboot;
@@ -96,12 +98,19 @@ public static class DriverHealthChecker
             }
         }
 
+        bool vigemInstalled = NovaSense.Core.VirtualPad.ViGEmXInputBridge.IsDriverInstalled();
+        string vigemDetails = vigemInstalled
+            ? "Ready (Xbox 360 XInput fallback available)"
+            : "Not installed (optional — needed only for XInput fallback)";
+
         return new DriverHealthReport(
             usbipOk,
             usbipDetail,
             hidHideOk,
             hidHideDetail,
             Environment.Version.ToString(),
-            needsReboot);
+            needsReboot,
+            vigemInstalled,
+            vigemDetails);
     }
 }

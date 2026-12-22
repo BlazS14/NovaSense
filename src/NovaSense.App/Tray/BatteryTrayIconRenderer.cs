@@ -15,9 +15,9 @@ public sealed class BatteryTrayIconRenderer : IDisposable
     private Icon? _currentIcon;
     private string _lastKey = string.Empty;
 
-    public Icon Render(bool connected, int batteryPercent, bool isCharging, bool mouseMode)
+    public Icon Render(bool connected, int batteryPercent, bool isCharging, bool mouseMode, bool isPluggedIn = false)
     {
-        string key = $"{connected}:{batteryPercent}:{isCharging}:{mouseMode}";
+        string key = $"{connected}:{batteryPercent}:{isCharging}:{isPluggedIn}:{mouseMode}";
         if (_currentIcon != null && key == _lastKey)
             return _currentIcon;
 
@@ -30,7 +30,7 @@ public sealed class BatteryTrayIconRenderer : IDisposable
 
             Color bg = !connected
                 ? Color.FromArgb(245, 36, 40, 54)
-                : isCharging
+                : (isCharging || isPluggedIn)
                     ? Color.FromArgb(250, 14, 52, 68)
                     : batteryPercent <= 15
                         ? Color.FromArgb(250, 96, 22, 30)
@@ -40,11 +40,13 @@ public sealed class BatteryTrayIconRenderer : IDisposable
                 ? Color.FromArgb(130, 140, 165)
                 : isCharging
                     ? Color.FromArgb(0, 220, 255)
-                    : batteryPercent <= 20
-                        ? Color.FromArgb(255, 78, 86)
-                        : batteryPercent <= 50
-                            ? Color.FromArgb(255, 180, 40)
-                            : Color.FromArgb(52, 220, 130);
+                    : isPluggedIn
+                        ? Color.FromArgb(52, 220, 165)
+                        : batteryPercent <= 20
+                            ? Color.FromArgb(255, 78, 86)
+                            : batteryPercent <= 50
+                                ? Color.FromArgb(255, 180, 40)
+                                : Color.FromArgb(52, 220, 130);
 
             using (var path = CreateRoundedRect(new Rectangle(1, 1, 30, 30), 6))
             using (var fill = new SolidBrush(bg))

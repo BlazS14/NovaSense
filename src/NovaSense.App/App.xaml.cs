@@ -70,6 +70,9 @@ public partial class App : System.Windows.Application
             Dispatcher.BeginInvoke(() => ShutdownGracefully(keepHidHideCloaks: true));
         });
 
+        // Uncloak HidHide cleanly if Windows shuts down or restarts while NovaSense is in the tray
+        SessionEnding += (_, _) => ShutdownGracefully(keepHidHideCloaks: false);
+
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
         _ = Task.Run(() =>
         {

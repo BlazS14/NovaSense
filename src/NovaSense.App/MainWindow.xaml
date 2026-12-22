@@ -296,9 +296,11 @@
                                 <StackPanel>
                                     <TextBlock Text="Instant Controls" Style="{StaticResource SectionTitle}" />
                                     <CheckBox x:Name="QuickTouchpadCheck" Content="Laptop Touchpad-to-Mouse (Mute + Touchpad)" Checked="OnQuickToggleChanged" Unchecked="OnQuickToggleChanged" />
-                                    <CheckBox x:Name="QuickGyroCheck" Content="6-Axis Gyro-to-Mouse Aiming" Checked="OnQuickToggleChanged" Unchecked="OnQuickToggleChanged" />
+                                    <CheckBox x:Name="QuickGyroCheck" Content="6-Axis Gyro Aiming (Right Stick / Mouse)" Checked="OnQuickToggleChanged" Unchecked="OnQuickToggleChanged" />
                                     <CheckBox x:Name="QuickMicSyncCheck" Content="Sync DualSense Mute Button with Windows Mic" Checked="OnQuickToggleChanged" Unchecked="OnQuickToggleChanged" />
                                     <CheckBox x:Name="QuickAudioHapticsCheck" Content="Wireless HD Haptics &amp; Controller Speaker" Checked="OnQuickToggleChanged" Unchecked="OnQuickToggleChanged" />
+                                    <CheckBox x:Name="QuickAudioToHapticsCheck" Content="Game Audio → HD Haptics (Any-Game Bass Fallback)" Checked="OnQuickToggleChanged" Unchecked="OnQuickToggleChanged" ToolTip="Converts desktop/game bass &amp; impacts (30-165 Hz) into stereo HD haptics for games without native DualSense audio haptics. Auto-pauses in native DualSense games!" />
+                                    <CheckBox x:Name="QuickXInputCheck" Content="Xbox 360 (XInput) Fallback via ViGEmBus" Checked="OnQuickToggleChanged" Unchecked="OnQuickToggleChanged" ToolTip="Creates a virtual Xbox 360 controller for older PC games that do not support PlayStation controllers natively (requires ViGEmBus)." />
                                     <CheckBox x:Name="QuickAutoStartCheck" Content="Start NovaSense Automatically with Windows" Checked="OnAutoStartChanged" Unchecked="OnAutoStartChanged" />
                                 </StackPanel>
                             </Border>
@@ -668,6 +670,15 @@
                                     <Slider Grid.Row="4" Grid.Column="1" x:Name="GyroAntiDzSlider" Minimum="0.0" Maximum="0.40" Margin="6,4" ValueChanged="OnGyroSliderChanged" />
                                     <TextBlock Grid.Row="4" Grid.Column="2" x:Name="GyroAntiDzVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                 </Grid>
+
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Button Grid.Column="0" x:Name="CalibrateGyroBtn" Style="{StaticResource PrimaryButton}" Content="Calibrate Gyro on Desk (1s)" Click="OnCalibrateGyroClick" Padding="12,6" Margin="0,0,10,0" ToolTip="Set the controller flat on your desk and click to eliminate resting gyro drift." />
+                                    <TextBlock Grid.Column="1" x:Name="GyroCalStatusText" Text="Factory 0x05 calibration pending" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                </Grid>
                             </StackPanel>
                         </Border>
                     </Grid>
@@ -825,6 +836,18 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="Per-App Auto-Switching Profiles" Style="{StaticResource SectionTitle}" Margin="0,0,12,0" VerticalAlignment="Center" />
                                     <CheckBox Grid.Column="1" x:Name="AutoProfilesCheck" Content="Enable Auto-Switching" Checked="OnProfileToggleChanged" Unchecked="OnProfileToggleChanged" Margin="0" />
+                                </Grid>
+
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="8" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Pick Running App:" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <ComboBox Grid.Column="1" x:Name="RunningAppsCombo" SelectionChanged="OnRunningAppSelected" ToolTip="Select any running game or desktop app to auto-fill its process name" />
+                                    <Button Grid.Column="3" Content="↻ Refresh Apps" Click="OnRefreshRunningAppsClick" Padding="10,5" />
                                 </Grid>
 
                                 <Grid Margin="0,0,0,12">
@@ -1038,6 +1061,10 @@
                                         <Ellipse x:Name="HidHideHealthDot" Width="9" Height="9" Fill="#64728F" Margin="0,0,8,0" VerticalAlignment="Center" />
                                         <TextBlock x:Name="HidHideHealthText" Text="HidHide: Checking…" FontSize="12.5" />
                                     </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,3">
+                                        <Ellipse x:Name="ViGEmHealthDot" Width="9" Height="9" Fill="#64728F" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="ViGEmHealthText" Text="ViGEmBus (Optional): Checking…" FontSize="12.5" TextWrapping="Wrap" />
+                                    </StackPanel>
                                     <StackPanel Orientation="Horizontal" Margin="0,3,0,12">
                                         <Ellipse Width="9" Height="9" Fill="{StaticResource GreenBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
                                         <TextBlock x:Name="DotNetHealthText" Text=".NET Runtime: Ready" FontSize="12.5" />
@@ -1054,7 +1081,20 @@
                                 <StackPanel>
                                     <TextBlock Text="Bridge &amp; System Options" Style="{StaticResource SectionTitle}" />
                                     <CheckBox x:Name="AudioHapticsCheck" Content="Enable Wireless HD Haptics &amp; Speaker" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
-                                    <CheckBox x:Name="RumbleSynthCheck" Content="Synthesize Legacy Rumble as 60/160 Hz Haptics" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+                                    <CheckBox x:Name="AudioToHapticsCheck" Content="Game Audio → HD Haptics Fallback (WASAPI Loopback)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+                                    <Grid Margin="22,2,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="42" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Loopback Gain" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <Slider Grid.Column="1" x:Name="LoopbackGainSlider" Minimum="0.30" Maximum="2.50" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="1.00" ValueChanged="OnLoopbackGainChanged" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" x:Name="LoopbackGainVal" Text="100%" FontSize="11.5" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <CheckBox x:Name="RumbleSynthCheck" Content="Synthesize Legacy Rumble as 58/155 Hz Haptics" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+                                    <CheckBox x:Name="PreventAudioStealCheck" Content="Prevent DualSense from Stealing Windows Default Audio/Mic" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+                                    <CheckBox x:Name="XInputFallbackCheck" Content="Enable Xbox 360 (XInput) Fallback via ViGEmBus" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="HidHideCheck" Content="Cloak Raw Bluetooth Pads via HidHide" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="RealtimeHzCheck" Content="Request 1000 Hz Virtual USB Polling (reconnect)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="AutoStartCheck" Content="Start Automatically with Windows" Checked="OnAutoStartChanged" Unchecked="OnAutoStartChanged" />
