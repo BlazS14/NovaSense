@@ -196,6 +196,39 @@ public sealed unsafe class DualSenseBtSession : IDisposable
         }
     }
 
+    public bool TrySetFeatureReport(ReadOnlySpan<byte> usbFeatureReport)
+    {
+        if (_handle.IsInvalid || _handle.IsClosed || usbFeatureReport.IsEmpty)
+            return false;
+
+        byte reportId = usbFeatureReport[0];
+        int usbLen = DualSenseDescriptors.GetFeatureReportLength(reportId, IsEdge);
+        if (usbLen <= 0)
+            return false;
+
+        lock (_featureLock)
+        {
+            if (_handle.IsInvalid || _handle.IsClosed)
+                return false;
+
+            // Bluetooth DualSense Feature SET_REPORT carries a 4-byte IEEE CRC-32 (seed 0xA3) immediately after the USB payload.
+            int btReportLen = usbLen + 4;
+            int bufLen = Math.Max(FeatureLength, btReportLen);
+            var buf = new byte[bufLen];
+            int copyLen = Math.Min(usbFeatureReport.Length, usbLen);
+            usbFeatureReport[..copyLen].CopyTo(buf);
+            Crc32DualSense.WriteFeatureCrc(buf.AsSpan(0, btReportLen));
+
+            if (!Win32Hid.HidD_SetFeature(_handle, buf, (uint)buf.Length))
+                return false;
+
+            var cached = new byte[usbLen];
+            buf.AsSpan(0, usbLen).CopyTo(cached);
+            CachedFeatures[reportId] = cached;
+            return true;
+        }
+    }
+
     private void PrefetchFeatureReports()
     {
         // Reading 0x05 is essential on Bluetooth: it transitions the DualSense into full 0x31 input reporting!

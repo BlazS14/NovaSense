@@ -35,6 +35,10 @@ public sealed class DualSenseTriggers
 
     private bool _novaLeftWasActive;
     private bool _novaRightWasActive;
+    private readonly byte[] _lastAppliedLeft = new byte[TriggerBlockLength];
+    private readonly byte[] _lastAppliedRight = new byte[TriggerBlockLength];
+    private bool _hasAppliedLeft;
+    private bool _hasAppliedRight;
     private byte _lastLoggedGameL;
     private byte _lastLoggedGameR;
 
@@ -129,7 +133,7 @@ public sealed class DualSenseTriggers
         }
     }
 
-    public void ApplyToPayload(Span<byte> payload47, NovaSettings settings, bool forcePreview = false)
+    public void ApplyToPayload(Span<byte> payload47, NovaSettings settings, bool forcePreview = false, bool onlyIfChanged = false)
     {
         if (payload47.Length < 32)
             return;
@@ -230,6 +234,41 @@ public sealed class DualSenseTriggers
             payload47[0] |= 0x08;
             EncodeEffect(payload47.Slice(21, TriggerBlockLength), TriggerEffectPreset.Off, 0, 1);
             novaLeftWasActive = false;
+        }
+
+        // If called from an idle LED heartbeat (onlyIfChanged=true), suppress redundant trigger valid bits
+        // when the 11-byte trigger command is byte-for-byte identical to what the controller already received.
+        if ((payload47[0] & 0x04) != 0)
+        {
+            var rBlock = payload47.Slice(10, TriggerBlockLength);
+            lock (_lock)
+            {
+                if (onlyIfChanged && _hasAppliedRight && rBlock.SequenceEqual(_lastAppliedRight))
+                {
+                    payload47[0] &= unchecked((byte)~0x04);
+                }
+                else
+                {
+                    rBlock.CopyTo(_lastAppliedRight);
+                    _hasAppliedRight = true;
+                }
+            }
+        }
+        if ((payload47[0] & 0x08) != 0)
+        {
+            var lBlock = payload47.Slice(21, TriggerBlockLength);
+            lock (_lock)
+            {
+                if (onlyIfChanged && _hasAppliedLeft && lBlock.SequenceEqual(_lastAppliedLeft))
+                {
+                    payload47[0] &= unchecked((byte)~0x08);
+                }
+                else
+                {
+                    lBlock.CopyTo(_lastAppliedLeft);
+                    _hasAppliedLeft = true;
+                }
+            }
         }
 
         string sourceLabel = (appliedGameL || appliedGameR)

@@ -39,7 +39,13 @@ public sealed class UsbIpServer : IDisposable
     private readonly Dictionary<byte, byte[]> _featureCache = new();
     private readonly object _featureLock = new();
     private readonly HashSet<byte> _loggedFeatureIds = new();
+    private readonly HashSet<string> _loggedUnknownRequests = new();
     private readonly Func<byte, byte[]?>? _liveFeatureProvider;
+    private readonly Func<byte[], bool>? _liveFeatureSetter;
+    private readonly Dictionary<int, short> _uacVolumes = new();
+    private readonly Dictionary<int, byte> _uacMutes = new();
+    private int _audioOutAltSetting = -1;
+    private int _audioInAltSetting = -1;
 
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
@@ -76,7 +82,8 @@ public sealed class UsbIpServer : IDisposable
         int slotIndex = 0,
         string? serialNumber = null,
         ulong bluetoothMac = 0,
-        Func<byte, byte[]?>? liveFeatureProvider = null)
+        Func<byte, byte[]?>? liveFeatureProvider = null,
+        Func<byte[], bool>? liveFeatureSetter = null)
     {
         _port = tcpPort;
         _pid = pid;
@@ -85,6 +92,7 @@ public sealed class UsbIpServer : IDisposable
         _busId = $"1-{_devNum}";
         _serialNumber = string.IsNullOrWhiteSpace(serialNumber) ? null : serialNumber;
         _liveFeatureProvider = liveFeatureProvider;
+        _liveFeatureSetter = liveFeatureSetter;
         _deviceDesc = DualSenseDescriptors.BuildDeviceDescriptor(pid, _serialNumber != null);
         _configDesc = DualSenseDescriptors.BuildConfigDescriptor(pid, realtime1000Hz);
         _hidReportDesc = DualSenseDescriptors.GetHidReportDescriptor(pid);
@@ -385,6 +393,9 @@ public sealed class UsbIpServer : IDisposable
                     }
                     else
                     {
+                        string key = $"ep:{ep}:dir:{direction}:iso:{numIsoPackets}";
+                        if (_loggedUnknownRequests.Add(key))
+                            NovaLog.Warn($"[USB] Unhandled URB endpoint ep={ep} dir={direction} len={transferLen} iso={numIsoPackets}; returning STALL.");
                         SendRetSubmit(seqnum, ErrStall, 0, payload: ReadOnlySpan<byte>.Empty, isoDescs: ReadOnlySpan<byte>.Empty);
                     }
                 }
@@ -436,6 +447,21 @@ public sealed class UsbIpServer : IDisposable
         // Standard SET/CLEAR requests (SET_CONFIGURATION, SET_INTERFACE, CLEAR_FEATURE, SET_FEATURE, SET_ADDRESS)
         if ((bmRequestType & 0x60) == 0x00 && direction == 0 && bRequest is 0x01 or 0x03 or 0x05 or 0x09 or 0x0B)
         {
+            if (bRequest == 0x0B) // SET_INTERFACE: track Audio OUT (IF 1) & Audio IN (IF 2) alt-setting transitions
+            {
+                int iface = wIndex & 0xFF;
+                int alt = wValue & 0xFF;
+                if (iface == 1 && alt != _audioOutAltSetting)
+                {
+                    _audioOutAltSetting = alt;
+                    NovaLog.Info($"[USB] Audio OUT interface (4ch Speaker+Haptics) {(alt == 1 ? "OPENED (alt=1, 48kHz active)" : $"CLOSED (alt={alt})")}.");
+                }
+                else if (iface == 2 && alt != _audioInAltSetting)
+                {
+                    _audioInAltSetting = alt;
+                    NovaLog.Info($"[USB] Audio IN interface (2ch Mic) {(alt == 1 ? "OPENED (alt=1)" : $"CLOSED (alt={alt})")}.");
+                }
+            }
             SendRetSubmit(seqnum, 0, 0, null, null);
             return;
         }
@@ -450,25 +476,48 @@ public sealed class UsbIpServer : IDisposable
             return;
         }
 
-        // UAC1 Interface 0 class requests (mute, volume, unknown -> zeros)
+        // UAC1 Interface 0 class requests (mute, volume, unknown -> tracked per unit/channel!)
         if ((bmRequestType is 0xA1 or 0x21) && (wIndex & 0xFF) == 0)
         {
             byte selector = (byte)(wValue >> 8);
+            byte channel = (byte)(wValue & 0xFF);
+            byte unitId = (byte)(wIndex >> 8);
+            int key = (unitId << 8) | channel;
             if (direction == 0)
             {
+                if (selector == 0x01 && outPayload != null && outPayload.Length >= 1)
+                {
+                    byte muted = outPayload[0];
+                    if (!_uacMutes.TryGetValue(key, out byte prev) || prev != muted)
+                    {
+                        _uacMutes[key] = muted;
+                        NovaLog.Info($"[USB] UAC1 SET_CUR Mute unit={unitId} ch={channel} muted={muted}");
+                    }
+                }
+                else if (selector == 0x02 && outPayload != null && outPayload.Length >= 2)
+                {
+                    short vol = BinaryPrimitives.ReadInt16LittleEndian(outPayload);
+                    if (!_uacVolumes.TryGetValue(key, out short prev) || prev != vol)
+                    {
+                        _uacVolumes[key] = vol;
+                        NovaLog.Info($"[USB] UAC1 SET_CUR Volume unit={unitId} ch={channel} val={vol} ({vol / 256.0:0.0} dB)");
+                    }
+                }
                 SendRetSubmit(seqnum, 0, (int)transferLen, null, null);
                 return;
             }
             if (selector == 0x01) // Mute
             {
-                SendControlReply(seqnum, [0x00], wLength);
+                byte muted = _uacMutes.TryGetValue(key, out byte m) ? m : (byte)0x00;
+                SendControlReply(seqnum, [muted], wLength);
                 return;
             }
             if (selector == 0x02) // Volume (s16)
             {
+                short curVol = _uacVolumes.TryGetValue(key, out short v) ? v : (short)0;
                 byte[] vol = bRequest switch
                 {
-                    0x81 => [0x00, 0x00], // GET_CUR: 0
+                    0x81 => [(byte)(curVol & 0xFF), (byte)((curVol >> 8) & 0xFF)], // GET_CUR
                     0x82 => [0x00, 0xE2], // GET_MIN: -7680 (0xE200)
                     0x83 => [0x00, 0x00], // GET_MAX: 0
                     0x84 => [0x00, 0x01], // GET_RES: 256
@@ -481,7 +530,7 @@ public sealed class UsbIpServer : IDisposable
             return;
         }
 
-        // HID Class requests on Interface 3 (GET_REPORT Feature, SET_REPORT, SET_IDLE)
+        // HID Class requests on Interface 3 (GET_REPORT Feature, SET_REPORT Output/Feature, SET_IDLE)
         if (bmRequestType == 0xA1 && bRequest == 0x01 && (wValue >> 8) == 0x03)
         {
             byte reportId = (byte)(wValue & 0xFF);
@@ -499,14 +548,42 @@ public sealed class UsbIpServer : IDisposable
 
         if (bmRequestType == 0x21)
         {
-            if (bRequest == 0x09 && (wValue >> 8) == 0x02 && outPayload != null)
+            if (bRequest == 0x09 && outPayload != null && outPayload.Length > 0)
             {
-                try { GameOutputReportReceived?.Invoke(outPayload); } catch { }
+                byte reportType = (byte)(wValue >> 8);
+                byte reportId = (byte)(wValue & 0xFF);
+                if (reportType == 0x02)
+                {
+                    try { GameOutputReportReceived?.Invoke(outPayload); } catch { }
+                }
+                else if (reportType == 0x03)
+                {
+                    bool forwarded = false;
+                    if (_liveFeatureSetter != null)
+                    {
+                        try { forwarded = _liveFeatureSetter(outPayload); } catch { }
+                    }
+                    lock (_featureLock)
+                    {
+                        _featureCache[reportId] = (byte[])outPayload.Clone();
+                    }
+                    string hexPreview = Convert.ToHexString(outPayload.AsSpan(0, Math.Min(outPayload.Length, 16)));
+                    NovaLog.Info($"[USB] HID SET_REPORT Feature 0x{reportId:X2} ({outPayload.Length}B, btForwarded={forwarded}, head={hexPreview})");
+                }
+                else
+                {
+                    string key = $"setrep:{reportType:X2}:{reportId:X2}";
+                    if (_loggedUnknownRequests.Add(key))
+                        NovaLog.Warn($"[USB] Unknown HID SET_REPORT type=0x{reportType:X2} id=0x{reportId:X2} len={outPayload.Length}");
+                }
             }
             SendRetSubmit(seqnum, 0, (int)transferLen, null, null);
             return;
         }
 
+        string unkKey = $"{bmRequestType:X2}:{bRequest:X2}:{wValue:X4}:{wIndex:X4}";
+        if (_loggedUnknownRequests.Add(unkKey))
+            NovaLog.Warn($"[USB] Unhandled EP0 control request bmReq=0x{bmRequestType:X2} bReq=0x{bRequest:X2} wVal=0x{wValue:X4} wIdx=0x{wIndex:X4} wLen={wLength}; returning STALL.");
         SendRetSubmit(seqnum, ErrStall, 0, null, null);
     }
 

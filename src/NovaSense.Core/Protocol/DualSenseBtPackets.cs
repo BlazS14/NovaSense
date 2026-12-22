@@ -85,9 +85,12 @@ public static class DualSenseBtPackets
         pkt[1] = (byte)((sequence++ & 0x0F) << 4);
         pkt[2] = 0x10;
 
-        int copyLen = Math.Min(usbPayload47.Length, 47);
+        int copyLen = Math.Min(usbPayload47.Length, 63);
         usbPayload47[..copyLen].CopyTo(pkt.AsSpan(3));
-        // Never allow any USB game report to assert audio_control2 bit 0x08 over Bluetooth (causes 100 Hz non-HID return traffic).
+        // Mask Bluetooth-unsafe microphone/audio-return bits from USB 0x02 payloads (0x40 mic vol, audio_control mic
+        // routing bits 0..2, and audio_control2 bit 0x08 which enables 100 Hz non-HID BT audio-return packets!).
+        pkt[3 + 0] &= unchecked((byte)~0x40);
+        pkt[3 + 7] &= unchecked((byte)~0x07);
         pkt[3 + 37] &= unchecked((byte)~0x08);
 
         // Ensure payload offsets match DualSense state struct starting at pkt[3]:

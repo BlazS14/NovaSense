@@ -466,4 +466,48 @@ public sealed class ProtocolTests
         Assert.True(hap128[0] > 50, $"Expected immediate impact sample > 50, got {hap128[0]}");
         Assert.True(hap128[1] > 50, $"Expected immediate impact sample > 50, got {hap128[1]}");
     }
+
+    [Fact]
+    public void Bt31Forwarding_PreservesEdge63BytesMasksBtUnsafeMicBitsAndDedupesIdleTriggers()
+    {
+        var edgePayload = new byte[63];
+        edgePayload[0] = 0xFF; // includes 0x40 mic vol
+        edgePayload[7] = 0x3F; // includes mic routing bits 0..2
+        edgePayload[37] = 0x0A; // includes bit 0x08 BT audio-return
+        edgePayload[52] = 0xAB; // Edge extended byte > 47
+
+        byte seq = 1;
+        var bt31 = DualSenseBtPackets.BuildBt31StateReport(
+            edgePayload, ref seq, hapticsStreaming: false, speakerActive: false, headphonesPlugged: false,
+            0, 0, 0, 0, applyCustomLights: false);
+
+        Assert.Equal(0, bt31[3 + 0] & 0x40);   // mic vol flag masked
+        Assert.Equal(0, bt31[3 + 7] & 0x07);   // mic routing bits masked
+        Assert.Equal(0, bt31[3 + 37] & 0x08);  // BT audio-return bit masked
+        Assert.Equal(0xAB, bt31[3 + 52]);      // Edge extended byte preserved!
+
+        // Feature CRC-32 uses seed 0xA3
+        var feat = new byte[24];
+        feat[0] = 0x80;
+        feat[1] = 0x55;
+        Crc32DualSense.WriteFeatureCrc(feat);
+        Assert.Equal(Crc32DualSense.Compute(Crc32DualSense.FeatureSeed, feat.AsSpan(0, 20)), BitConverter.ToUInt32(feat, 20));
+
+        // DualSenseTriggers.ApplyToPayload(onlyIfChanged: true) skips redundant unchanged heartbeat writes
+        var triggers = new DualSenseTriggers();
+        var s = new NovaSettings { YieldToGameTriggers = true, LeftTriggerPreset = TriggerEffectPreset.Off, RightTriggerPreset = TriggerEffectPreset.Off };
+        var game = new byte[47];
+        game[0] = 0x0C;
+        game[10] = 0x21;
+        game[21] = 0x21;
+        triggers.ObserveGameOutputReport(game);
+
+        var p1 = new byte[47];
+        triggers.ApplyToPayload(p1, s, forcePreview: false, onlyIfChanged: false);
+        Assert.Equal(0x0C, p1[0] & 0x0C);
+
+        var p2 = new byte[47];
+        triggers.ApplyToPayload(p2, s, forcePreview: false, onlyIfChanged: true);
+        Assert.Equal(0x00, p2[0] & 0x0C); // Unchanged idle heartbeat suppresses redundant trigger write!
+    }
 }

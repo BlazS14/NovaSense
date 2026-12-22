@@ -713,7 +713,10 @@ public sealed class NovaBridgeController : IDisposable
         private bool _vigemWarnedMissing;
 
         private readonly object _usbPayloadLock = new();
-        private readonly byte[] _lastGameUsbPayload47 = new byte[47];
+        private readonly byte[] _lastGameUsbPayload63 = new byte[63];
+        private string _lastLoggedUsb02Sig = "";
+        private int _loggedUsb02Changes;
+        private readonly HashSet<string> _loggedNon02Outputs = new();
         private volatile bool _stateDirty = true;
         private volatile bool _usingCompact33;
         private volatile bool _isUsbAttached;
@@ -930,41 +933,63 @@ public sealed class NovaBridgeController : IDisposable
                 SlotIndex,
                 _bt.SerialKey,
                 bluetoothMac: _bt.BluetoothMac,
-                liveFeatureProvider: id => (spoofEdge && id == 0x20) ? null : _bt.TryGetFeatureReport(id));
+                liveFeatureProvider: id => (spoofEdge && id == 0x20) ? null : _bt.TryGetFeatureReport(id),
+                liveFeatureSetter: rawFeat => _bt.TrySetFeatureReport(rawFeat));
             _usbServer.GameOutputReportReceived += raw =>
             {
-                if (raw.Length >= 33 && raw[0] == 0x02)
+                if (raw.Length < 33 || raw[0] != 0x02)
                 {
-                    int copyBytes = Math.Min(raw.Length - 1, 47);
+                    if (raw.Length > 0)
+                    {
+                        string sig = $"{raw[0]:X2}:{raw.Length}";
+                        if (_loggedNon02Outputs.Add(sig))
+                            NovaLog.Warn($"[P{SlotIndex + 1}] Received non-standard USB HID Output report id=0x{raw[0]:X2} len={raw.Length} head={Convert.ToHexString(raw.AsSpan(0, Math.Min(raw.Length, 16)))}");
+                    }
+                    return;
+                }
+
+                {
+                    int copyBytes = Math.Min(raw.Length - 1, 63);
                     bool logFirst = false;
                     bool stateChanged = false;
+                    string? traceLine = null;
                     byte f0, f1;
                     lock (_usbPayloadLock)
                     {
                         var incoming = raw.AsSpan(1, copyBytes);
-                        // Diff incoming 0x02 against previous payload so 60-250 Hz no-op game heartbeats
-                        // NEVER spam 0x31 BT reports over an active 47 Hz 0x39 HD haptics stream!
-                        bool triggersChanged = copyBytes >= 32 && !incoming.Slice(10, 22).SequenceEqual(_lastGameUsbPayload47.AsSpan(10, 22));
+                        // Diff ALL meaningful USB 0x02 fields (triggers, lights, rumble, mute, audio volumes/routing,
+                        // power-save, motor power, haptics LPF, LED brightness, and Edge bytes 47..62) so 60-250 Hz
+                        // no-op game heartbeats never spam BT 0x31 while EVERY genuine game change forwards immediately!
+                        bool triggersChanged = copyBytes >= 32 && !incoming.Slice(10, 22).SequenceEqual(_lastGameUsbPayload63.AsSpan(10, 22));
                         bool lightsChanged = copyBytes >= 47 && (
-                            ((incoming[1] & 0x04) != 0 && !incoming.Slice(44, 3).SequenceEqual(_lastGameUsbPayload47.AsSpan(44, 3))) ||
-                            ((incoming[1] & 0x10) != 0 && incoming[43] != _lastGameUsbPayload47[43]));
-                        bool rumbleChanged = (incoming[0] & 0x03) != (_lastGameUsbPayload47[0] & 0x03)
-                            || incoming[2] != _lastGameUsbPayload47[2]
-                            || incoming[3] != _lastGameUsbPayload47[3]
-                            || (copyBytes >= 39 && (incoming[38] & 0x04) != (_lastGameUsbPayload47[38] & 0x04));
-                        bool muteChanged = (incoming[1] & 0x01) != 0 && incoming[8] != _lastGameUsbPayload47[8];
+                            ((incoming[1] & 0x04) != 0 && !incoming.Slice(44, 3).SequenceEqual(_lastGameUsbPayload63.AsSpan(44, 3))) ||
+                            ((incoming[1] & 0x10) != 0 && incoming[43] != _lastGameUsbPayload63[43]) ||
+                            ((incoming[38] & 0x01) != 0 && incoming[42] != _lastGameUsbPayload63[42]));
+                        bool rumbleChanged = (incoming[0] & 0x03) != (_lastGameUsbPayload63[0] & 0x03)
+                            || incoming[2] != _lastGameUsbPayload63[2]
+                            || incoming[3] != _lastGameUsbPayload63[3]
+                            || (copyBytes >= 39 && (incoming[38] & 0x04) != (_lastGameUsbPayload63[38] & 0x04));
+                        bool muteChanged = (incoming[1] & 0x01) != 0 && incoming[8] != _lastGameUsbPayload63[8];
+                        bool audioCtlChanged =
+                            ((incoming[0] & 0xB0) != 0 && !incoming.Slice(4, 4).SequenceEqual(_lastGameUsbPayload63.AsSpan(4, 4))) ||
+                            (copyBytes >= 38 && (incoming[1] & 0xE2) != 0 && (
+                                incoming[9] != _lastGameUsbPayload63[9] ||
+                                incoming[36] != _lastGameUsbPayload63[36] ||
+                                incoming[37] != _lastGameUsbPayload63[37] ||
+                                (incoming[1] & 0x20) != (_lastGameUsbPayload63[1] & 0x20)));
+                        bool edgeExtChanged = copyBytes > 47 && !incoming.Slice(47, copyBytes - 47).SequenceEqual(_lastGameUsbPayload63.AsSpan(47, copyBytes - 47));
 
-                        stateChanged = triggersChanged || lightsChanged || muteChanged || (rumbleChanged && !_audio.IsAudioActive);
+                        stateChanged = triggersChanged || lightsChanged || muteChanged || audioCtlChanged || edgeExtChanged || (rumbleChanged && !_audio.IsAudioActive);
 
-                        Array.Copy(raw, 1, _lastGameUsbPayload47, 0, copyBytes);
-                        f0 = _lastGameUsbPayload47[0];
-                        f1 = _lastGameUsbPayload47[1];
-                        byte f2 = _lastGameUsbPayload47[38];
+                        Array.Copy(raw, 1, _lastGameUsbPayload63, 0, copyBytes);
+                        f0 = _lastGameUsbPayload63[0];
+                        f1 = _lastGameUsbPayload63[1];
+                        byte f2 = _lastGameUsbPayload63[38];
                         // Support BOTH legacy rumble (flags0 & 0x03) AND Sony DualSense Rumble Emulation v2 (flags2 & 0x04)!
                         if ((f0 & 0x03) != 0 || (f2 & 0x04) != 0)
                         {
-                            byte heavy = _lastGameUsbPayload47[3];
-                            byte light = _lastGameUsbPayload47[2];
+                            byte heavy = _lastGameUsbPayload63[3];
+                            byte light = _lastGameUsbPayload63[2];
                             _audio.SetLegacyRumble(heavy, light);
                             if (!_loggedFirstLegacyRumble && (heavy > 0 || light > 0))
                             {
@@ -972,8 +997,18 @@ public sealed class NovaBridgeController : IDisposable
                                 NovaLog.Info($"[P{SlotIndex + 1}] Received first game USB rumble (heavy={heavy}, light={light}, flags0=0x{f0:X2}, flags2=0x{f2:X2}).");
                             }
                         }
-                        _lightbar.ObserveGameOutputReport(_lastGameUsbPayload47);
-                        _triggers.ObserveGameOutputReport(_lastGameUsbPayload47, SlotIndex);
+                        if (_loggedUsb02Changes < 40)
+                        {
+                            string sig = $"{f0:X2}:{f1:X2}:{f2:X2}|r={_lastGameUsbPayload63[3]:X2},{_lastGameUsbPayload63[2]:X2}|a={_lastGameUsbPayload63[4]:X2},{_lastGameUsbPayload63[5]:X2},{_lastGameUsbPayload63[7]:X2},{_lastGameUsbPayload63[9]:X2},{_lastGameUsbPayload63[36]:X2},{_lastGameUsbPayload63[37]:X2}|tL={_lastGameUsbPayload63[21]:X2},{_lastGameUsbPayload63[22]:X2},{_lastGameUsbPayload63[23]:X2}|tR={_lastGameUsbPayload63[10]:X2},{_lastGameUsbPayload63[11]:X2},{_lastGameUsbPayload63[12]:X2}";
+                            if (sig != _lastLoggedUsb02Sig)
+                            {
+                                _lastLoggedUsb02Sig = sig;
+                                _loggedUsb02Changes++;
+                                traceLine = $"[P{SlotIndex + 1}] USB 0x02 ({raw.Length}B) {sig}";
+                            }
+                        }
+                        _lightbar.ObserveGameOutputReport(_lastGameUsbPayload63);
+                        _triggers.ObserveGameOutputReport(_lastGameUsbPayload63, SlotIndex);
                         if (!_loggedFirstGameReport)
                         {
                             _loggedFirstGameReport = true;
@@ -983,6 +1018,8 @@ public sealed class NovaBridgeController : IDisposable
                     }
                     if (logFirst)
                         NovaLog.Info($"[P{SlotIndex + 1}] Received first game USB 0x02 output report ({raw.Length}B, flags0=0x{f0:X2}, flags1=0x{f1:X2}).");
+                    if (traceLine != null)
+                        NovaLog.Info(traceLine);
                     if (stateChanged)
                         _stateDirty = true;
                 }
@@ -1110,7 +1147,7 @@ public sealed class NovaBridgeController : IDisposable
                 Span<sbyte> haptics128 = stackalloc sbyte[128];
                 Span<byte> opus1 = stackalloc byte[200];
                 Span<byte> opus2 = stackalloc byte[200];
-                var copy47 = new byte[47];
+                var copy63 = new byte[63];
                 var sw = Stopwatch.StartNew();
                 const double twoBlockMs = 1024.0 * 1000.0 / 48000.0; // 21.333 ms
                 double nextSendMs = sw.Elapsed.TotalMilliseconds;
@@ -1159,15 +1196,23 @@ public sealed class NovaBridgeController : IDisposable
 
                     if (_stateDirty || (now - lastLightPushTicks) >= lightInterval)
                     {
+                        bool wasDirty = _stateDirty;
                         _stateDirty = false;
                         lastLightPushTicks = now;
 
                         lock (_usbPayloadLock)
                         {
-                            Array.Copy(_lastGameUsbPayload47, 0, copy47, 0, 47);
+                            Array.Copy(_lastGameUsbPayload63, 0, copy63, 0, 63);
                         }
 
-                        _triggers.ApplyToPayload(copy47, eff, forcePreview: isDesktopForeground);
+                        // On pure idle LED heartbeats (wasDirty=false), never replay stale rumble/audio-config bits!
+                        if (!wasDirty)
+                        {
+                            copy63[0] &= unchecked((byte)~0xF3); // clear rumble + audio vol/ctl bits on idle LED tick
+                            copy63[38] &= unchecked((byte)~0x04);
+                        }
+
+                        _triggers.ApplyToPayload(copy63, eff, forcePreview: isDesktopForeground, onlyIfChanged: !wasDirty);
                         var snapState = Volatile.Read(ref _latestState);
                         var light = _lightbar.Compute(
                             eff, snapState.BatteryPercent, snapState.IsCharging,
@@ -1196,9 +1241,9 @@ public sealed class NovaBridgeController : IDisposable
 
                         // Use smooth hardware fade (instant=false) when the LED count actually changes,
                         // and instant=true (bit 0x20) on unchanged steady/post-plug resyncs so already-lit LEDs never flicker!
-                        // Only assert POWER_SAVE_CONTROL unlock on stream transitions (never mid-stream where it can glitch 0x39!).
+                        // Only assert POWER_SAVE_CONTROL unlock on actual audio stream transitions (never on idle LED heartbeats!).
                         var pkt31 = DualSenseBtPackets.BuildBt31StateReport(
-                            copy47, ref btSeq, hapticsStreaming, speakerActive, snapState.HeadphonesPlugged,
+                            copy63, ref btSeq, hapticsStreaming, speakerActive, snapState.HeadphonesPlugged,
                             hwR, hwG, hwB, light.PlayerLedMask,
                             applyCustomLights: true,
                             muteLedMode: _shortcuts.GetDesiredMuteLedMode(eff),
@@ -1206,7 +1251,7 @@ public sealed class NovaBridgeController : IDisposable
                             updatePlayerLeds: sendPlayerLeds,
                             updatePlayerLedBrightness: false,
                             instantPlayerLeds: !playerLedsChanged,
-                            unlockAudioPower: audioStateTransition || !hapticsStreaming);
+                            unlockAudioPower: audioStateTransition);
                         _bt.WriteReport(pkt31);
                         Interlocked.Increment(ref _diagTx31Count);
                     }

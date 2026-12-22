@@ -48,6 +48,15 @@ public static class Crc32DualSense
         BitConverter.TryWriteBytes(packet[payloadLen..], crc);
     }
 
+    public static void WriteFeatureCrc(Span<byte> packet)
+    {
+        if (packet.Length < 5)
+            throw new ArgumentException("Packet too short for CRC-32.", nameof(packet));
+        int payloadLen = packet.Length - 4;
+        uint crc = Compute(FeatureSeed, packet[..payloadLen]);
+        BitConverter.TryWriteBytes(packet[payloadLen..], crc);
+    }
+
     public static bool VerifyInputCrc(ReadOnlySpan<byte> packet)
     {
         if (packet.Length < 5)
