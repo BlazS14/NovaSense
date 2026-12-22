@@ -108,17 +108,28 @@ public sealed record DualSenseInputState
         var t1 = ParseTouch(report.Slice(p + 36, 4));
 
         byte batByte = report[p + 52];
-        int rawLevel = batByte & 0x0F;            // 0..10 capacity bucket
-        int chargeStatus = (batByte >> 4) & 0x0F; // 4-bit enum: 0=discharging, 1=charging, 2=full, A/B=fault
+        int rawLevel = batByte & 0x0F;            // DualSense hardware fuel gauge scales 0..8 in practice (rarely 9..10)
+        int chargeStatus = (batByte >> 4) & 0x0F; // 4-bit enum: 0=discharging, 1=charging, 2=full/idle-plugged, A/B=fault
         bool isCharging = chargeStatus == 0x1;
-        // Official Linux hid-playstation & SDL3 spec: status 0x2 means the DualSense PMIC has finished charging (100% Full),
-        // even when the raw voltage bucket sits at 7 or 8 on aged/warm cells (0x27, 0x28, 0x2A).
-        bool isFull = chargeStatus == 0x2;
-        bool isPluggedInHold = false;
+        // Sony's DualSense charger stops at level 8 (0x28) as 100% Full, and also reports status 0x2 at level 7 (0x27, ~90%)
+        // when plugged in above its Li-Ion recharge threshold (battery care hold). Using DualSense's real 0..8 curve ensures
+        // 0x08/0x28 both read 100% and 0x07/0x27 both read 90% with ZERO jarring jump when plugging or unplugging USB-C!
+        bool isFull = chargeStatus == 0x2 && rawLevel >= 8;
+        bool isPluggedInHold = chargeStatus == 0x2 && rawLevel < 8;
         bool isChargeFault = chargeStatus is 0xA or 0xB;
-        int percent = isFull || rawLevel >= 10
-            ? 100
-            : Math.Clamp(rawLevel * 10 + 5, 0, 100);
+        int percent = rawLevel switch
+        {
+            0 => 5,
+            1 => 15,
+            2 => 25,
+            3 => 40,
+            4 => 50,
+            5 => 65,
+            6 => 75,
+            7 => 90,
+            8 => isCharging ? 95 : 100,
+            _ => 100
+        };
 
         bool headphonesPlugged = (report[p + 53] & 0x01) != 0;
 

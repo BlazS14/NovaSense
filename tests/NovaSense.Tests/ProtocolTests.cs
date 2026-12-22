@@ -62,7 +62,7 @@ public sealed class ProtocolTests
         // Touch1 inactive
         bt[p + 36] = 0x80;
 
-        // Battery raw level 6, charging bit set (0x10) -> 65% charging
+        // Battery raw level 6, charging bit set (0x10) -> 75% charging (DualSense 0..8 curve)
         bt[p + 52] = 0x16;
         // Headphones jack plugged
         bt[p + 53] = 0x01;
@@ -75,7 +75,7 @@ public sealed class ProtocolTests
         Assert.Equal(1500, st.Touch0.X);
         Assert.Equal(620, st.Touch0.Y);
         Assert.False(st.Touch1.Active);
-        Assert.Equal(65, st.BatteryPercent);
+        Assert.Equal(75, st.BatteryPercent);
         Assert.True(st.IsCharging);
         Assert.False(st.IsBatteryFull);
         Assert.False(st.IsChargeFault);
@@ -83,32 +83,41 @@ public sealed class ProtocolTests
         Assert.True(st.TouchpadButton);
         Assert.True(st.MuteButton);
 
-        // Status enum 0xA / 0xB (voltage/temp fault) & 0xF (unknown) have bit 0x20 set
-        // and MUST NOT be misread as 100% Full!
-        bt[p + 52] = 0xA8; // Fault at raw level 8 (85%)
+        // Status enum 0xA / 0xB (voltage/temp fault) MUST NOT be misread as 100% Full
+        bt[p + 52] = 0xA6; // Fault at raw level 6 (75%)
         Assert.True(DualSenseInputState.TryParse(bt, out var fault));
-        Assert.Equal(85, fault.BatteryPercent);
+        Assert.Equal(75, fault.BatteryPercent);
         Assert.False(fault.IsBatteryFull);
         Assert.False(fault.IsCharging);
         Assert.True(fault.IsChargeFault);
 
-        bt[p + 52] = 0x27; // PMIC status=0x2 at level 7 -> 100% Full (matches Linux hid-playstation & SDL3)
-        Assert.True(DualSenseInputState.TryParse(bt, out var full7));
-        Assert.Equal(100, full7.BatteryPercent);
-        Assert.True(full7.IsBatteryFull);
-        Assert.False(full7.IsCharging);
+        // Zero jump across plug/unplug at level 7 (0x07 <-> 0x27 both 90%) and level 8 (0x08 <-> 0x28 both 100%)!
+        bt[p + 52] = 0x07;
+        Assert.True(DualSenseInputState.TryParse(bt, out var unpl7));
+        Assert.Equal(90, unpl7.BatteryPercent);
+        Assert.False(unpl7.IsBatteryFull);
 
-        bt[p + 52] = 0x28; // PMIC status=0x2 at level 8 -> 100% Full
+        bt[p + 52] = 0x27; // Plugged-in battery care hold at level 7 -> stays 90% PLUGGED IN (no jump!)
+        Assert.True(DualSenseInputState.TryParse(bt, out var hold7));
+        Assert.Equal(90, hold7.BatteryPercent);
+        Assert.False(hold7.IsBatteryFull);
+        Assert.True(hold7.IsPluggedInHold);
+
+        bt[p + 52] = 0x18; // Topping off at level 8 -> 95% CHARGING
+        Assert.True(DualSenseInputState.TryParse(bt, out var chg8));
+        Assert.Equal(95, chg8.BatteryPercent);
+        Assert.True(chg8.IsCharging);
+
+        bt[p + 52] = 0x28; // Hardware Full at max level 8 -> 100% FULL
         Assert.True(DualSenseInputState.TryParse(bt, out var full8));
         Assert.Equal(100, full8.BatteryPercent);
         Assert.True(full8.IsBatteryFull);
-        Assert.False(full8.IsCharging);
+        Assert.False(full8.IsPluggedInHold);
 
-        bt[p + 52] = 0x2A; // Full at bucket 10 (status=0x2, level=10)
-        Assert.True(DualSenseInputState.TryParse(bt, out var full));
-        Assert.Equal(100, full.BatteryPercent);
-        Assert.True(full.IsBatteryFull);
-        Assert.False(full.IsCharging);
+        bt[p + 52] = 0x08; // Unplugged right after full charge -> stays 100% (no fake drop!)
+        Assert.True(DualSenseInputState.TryParse(bt, out var unpl8));
+        Assert.Equal(100, unpl8.BatteryPercent);
+        Assert.False(unpl8.IsCharging);
     }
 
     [Fact]
