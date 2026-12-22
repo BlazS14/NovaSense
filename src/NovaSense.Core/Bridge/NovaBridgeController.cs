@@ -714,6 +714,9 @@ public sealed class NovaBridgeController : IDisposable
 
         private readonly object _usbPayloadLock = new();
         private readonly byte[] _lastGameUsbPayload63 = new byte[63];
+        private readonly byte[] _pendingGameUsbPayload63 = new byte[63];
+        private readonly byte[] _lastGameR2Block = new byte[11];
+        private readonly byte[] _lastGameL2Block = new byte[11];
         private string _lastLoggedUsb02Sig = "";
         private int _loggedUsb02Changes;
         private readonly HashSet<string> _loggedNon02Outputs = new();
@@ -957,18 +960,27 @@ public sealed class NovaBridgeController : IDisposable
                     lock (_usbPayloadLock)
                     {
                         var incoming = raw.AsSpan(1, copyBytes);
-                        // Diff ALL meaningful USB 0x02 fields (triggers, lights, rumble, mute, audio volumes/routing,
-                        // power-save, motor power, haptics LPF, LED brightness, and Edge bytes 47..62) so 60-250 Hz
-                        // no-op game heartbeats never spam BT 0x31 while EVERY genuine game change forwards immediately!
-                        bool triggersChanged = copyBytes >= 32 && !incoming.Slice(10, 22).SequenceEqual(_lastGameUsbPayload63.AsSpan(10, 22));
+                        // Diff ONLY valid-flagged USB 0x02 fields so 0x00 no-op packets NEVER mark triggers/audio dirty,
+                        // and merge pending valid-flagged fields into _pendingGameUsbPayload63 so rapid back-to-back
+                        // packets (e.g. A0:14:02 audio setup followed 0.1ms later by 00:14:02) are NEVER overwritten!
+                        bool r2Valid = copyBytes >= 21 && (incoming[0] & 0x04) != 0 && incoming[10] != 0x00;
+                        bool l2Valid = copyBytes >= 32 && (incoming[0] & 0x08) != 0 && incoming[21] != 0x00;
+                        bool triggersChanged =
+                            (r2Valid && !incoming.Slice(10, 11).SequenceEqual(_lastGameR2Block)) ||
+                            (l2Valid && !incoming.Slice(21, 11).SequenceEqual(_lastGameL2Block));
+                        if (r2Valid) incoming.Slice(10, 11).CopyTo(_lastGameR2Block);
+                        if (l2Valid) incoming.Slice(21, 11).CopyTo(_lastGameL2Block);
+
                         bool lightsChanged = copyBytes >= 47 && (
                             ((incoming[1] & 0x04) != 0 && !incoming.Slice(44, 3).SequenceEqual(_lastGameUsbPayload63.AsSpan(44, 3))) ||
                             ((incoming[1] & 0x10) != 0 && incoming[43] != _lastGameUsbPayload63[43]) ||
                             ((incoming[38] & 0x01) != 0 && incoming[42] != _lastGameUsbPayload63[42]));
-                        bool rumbleChanged = (incoming[0] & 0x03) != (_lastGameUsbPayload63[0] & 0x03)
+                        bool rumblePresent = (incoming[0] & 0x03) != 0 || (copyBytes >= 39 && (incoming[38] & 0x04) != 0);
+                        bool rumbleChanged = rumblePresent && (
+                            (incoming[0] & 0x03) != (_lastGameUsbPayload63[0] & 0x03)
                             || incoming[2] != _lastGameUsbPayload63[2]
                             || incoming[3] != _lastGameUsbPayload63[3]
-                            || (copyBytes >= 39 && (incoming[38] & 0x04) != (_lastGameUsbPayload63[38] & 0x04));
+                            || (copyBytes >= 39 && (incoming[38] & 0x04) != (_lastGameUsbPayload63[38] & 0x04)));
                         bool muteChanged = (incoming[1] & 0x01) != 0 && incoming[8] != _lastGameUsbPayload63[8];
                         bool audioCtlChanged =
                             ((incoming[0] & 0xB0) != 0 && !incoming.Slice(4, 4).SequenceEqual(_lastGameUsbPayload63.AsSpan(4, 4))) ||
@@ -980,6 +992,37 @@ public sealed class NovaBridgeController : IDisposable
                         bool edgeExtChanged = copyBytes > 47 && !incoming.Slice(47, copyBytes - 47).SequenceEqual(_lastGameUsbPayload63.AsSpan(47, copyBytes - 47));
 
                         stateChanged = triggersChanged || lightsChanged || muteChanged || audioCtlChanged || edgeExtChanged || (rumbleChanged && !_audio.IsAudioActive);
+
+                        // Merge valid-flagged fields into _pendingGameUsbPayload63 so no sub-millisecond packet is lost!
+                        if (rumblePresent)
+                        {
+                            _pendingGameUsbPayload63[0] = (byte)((_pendingGameUsbPayload63[0] & ~0x03) | (incoming[0] & 0x03));
+                            _pendingGameUsbPayload63[2] = incoming[2];
+                            _pendingGameUsbPayload63[3] = incoming[3];
+                            if (copyBytes >= 39)
+                                _pendingGameUsbPayload63[38] = (byte)((_pendingGameUsbPayload63[38] & ~0x04) | (incoming[38] & 0x04));
+                        }
+                        if ((incoming[0] & 0xB0) != 0)
+                        {
+                            _pendingGameUsbPayload63[0] |= (byte)(incoming[0] & 0xB0);
+                            if ((incoming[0] & 0x10) != 0) _pendingGameUsbPayload63[4] = incoming[4];
+                            if ((incoming[0] & 0x20) != 0) _pendingGameUsbPayload63[5] = incoming[5];
+                            if ((incoming[0] & 0x80) != 0) _pendingGameUsbPayload63[7] = incoming[7];
+                        }
+                        if ((incoming[1] & 0x01) != 0)
+                        {
+                            _pendingGameUsbPayload63[1] |= 0x01;
+                            _pendingGameUsbPayload63[8] = incoming[8];
+                        }
+                        if (copyBytes >= 38 && (incoming[1] & 0xE2) != 0)
+                        {
+                            _pendingGameUsbPayload63[1] |= (byte)(incoming[1] & 0xE2);
+                            if ((incoming[1] & 0x02) != 0) _pendingGameUsbPayload63[9] = incoming[9];
+                            if ((incoming[1] & 0x40) != 0) _pendingGameUsbPayload63[36] = incoming[36];
+                            if ((incoming[1] & 0x80) != 0) _pendingGameUsbPayload63[37] = incoming[37];
+                        }
+                        if (copyBytes > 47)
+                            incoming.Slice(47, copyBytes - 47).CopyTo(_pendingGameUsbPayload63.AsSpan(47));
 
                         Array.Copy(raw, 1, _lastGameUsbPayload63, 0, copyBytes);
                         f0 = _lastGameUsbPayload63[0];
@@ -1196,23 +1239,22 @@ public sealed class NovaBridgeController : IDisposable
 
                     if (_stateDirty || (now - lastLightPushTicks) >= lightInterval)
                     {
-                        bool wasDirty = _stateDirty;
                         _stateDirty = false;
                         lastLightPushTicks = now;
 
                         lock (_usbPayloadLock)
                         {
-                            Array.Copy(_lastGameUsbPayload63, 0, copy63, 0, 63);
+                            Array.Copy(_pendingGameUsbPayload63, 0, copy63, 0, 63);
+                            // Consume one-shot valid flags once copied so idle LED heartbeats never replay stale
+                            // rumble or audio-routing packets while preserving every genuine game transition!
+                            _pendingGameUsbPayload63[0] = 0;
+                            _pendingGameUsbPayload63[1] &= unchecked((byte)~0xE3);
+                            _pendingGameUsbPayload63[38] &= unchecked((byte)~0x04);
                         }
 
-                        // On pure idle LED heartbeats (wasDirty=false), never replay stale rumble/audio-config bits!
-                        if (!wasDirty)
-                        {
-                            copy63[0] &= unchecked((byte)~0xF3); // clear rumble + audio vol/ctl bits on idle LED tick
-                            copy63[38] &= unchecked((byte)~0x04);
-                        }
-
-                        _triggers.ApplyToPayload(copy63, eff, forcePreview: isDesktopForeground, onlyIfChanged: !wasDirty);
+                        // Always suppress redundant trigger writes when the 11-byte L2/R2 block is unchanged
+                        // so lightbar updates / LED heartbeats NEVER re-trigger or click the adaptive trigger motors!
+                        _triggers.ApplyToPayload(copy63, eff, forcePreview: isDesktopForeground, onlyIfChanged: true);
                         var snapState = Volatile.Read(ref _latestState);
                         var light = _lightbar.Compute(
                             eff, snapState.BatteryPercent, snapState.IsCharging,

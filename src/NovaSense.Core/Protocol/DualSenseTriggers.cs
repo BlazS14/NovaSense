@@ -55,6 +55,8 @@ public sealed class DualSenseTriggers
         lock (_lock)
         {
             _testPulseUntilTicks = Environment.TickCount64 + durationMs;
+            _hasAppliedLeft = false;
+            _hasAppliedRight = false;
         }
     }
 
