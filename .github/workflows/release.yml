@@ -1,15 +1,20 @@
 name: Build & Publish Release
 
+# Manual-only: never runs automatically on git push or tag push.
+# Trigger from GitHub -> Actions -> "Build & Publish Release" -> "Run workflow".
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.0.0)'
+        description: 'Release version tag (e.g. v2.0.1)'
         required: true
-        default: 'v2.0.0'
+        type: string
+        default: 'v2.0.1'
+      draft:
+        description: 'Create as draft release (review before publishing)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -33,8 +38,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          if (-not $tag) { $tag = "v2.0.0" }
+          $tag = "${{ inputs.tag }}".Trim()
+          if (-not $tag) { throw "Release tag input is required (e.g. v2.0.1)." }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
 
           New-Item -ItemType Directory -Force -Path release | Out-Null
@@ -63,6 +68,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:RELEASE_TAG
+          $isDraft = "${{ inputs.draft }}" -eq "true"
           $notes = @"
           ## NovaSense $tag — Wireless DualSense Virtual-USB Hub
 
@@ -91,11 +97,21 @@ jobs:
           $notesFile = "release/RELEASE_NOTES.md"
           Set-Content -Path $notesFile -Value $notes -Encoding utf8
 
-          # Create or update release cleanly
-          $exists = gh release view $tag 2>$null
+          # Create or update release cleanly from this commit
+          gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag release/*.zip release/SHA256SUMS.txt --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             gh release edit $tag --title "NovaSense $tag" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create $tag release/*.zip release/SHA256SUMS.txt --title "NovaSense $tag" --notes-file $notesFile
+            $createArgs = @("release", "create", $tag) + (Get-ChildItem release/*.zip | ForEach-Object { $_.FullName }) + @(
+              "release/SHA256SUMS.txt",
+              "--target", "${{ github.sha }}",
+              "--title", "NovaSense $tag",
+              "--notes-file", $notesFile
+            )
+            if ($isDraft) { $createArgs += "--draft" }
+            & gh @createArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
