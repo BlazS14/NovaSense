@@ -54,8 +54,6 @@ public sealed class UsbIpServer : IDisposable
     private byte[] _urbOutBuf = [];
     private byte[] _urbIsoBuf = [];
     private byte[] _packedIsoBuf = [];
-    private byte[] _replyIsoOutBuf = [];
-    private byte[] _replyIsoInBuf = [];
     private byte[] _silentIsoInBuf = [];
 
     private long _nextIsoOutTicks;
@@ -371,12 +369,12 @@ public sealed class UsbIpServer : IDisposable
                                     try { IsoAudioOutReceived.Invoke(_packedIsoBuf[..packedLen]); } catch { }
                             }
                         }
-                        CompleteIsoOut(seqnum, (int)transferLen, _urbIsoBuf.AsSpan(0, isoDescLen));
+                        CompleteIsoOut(seqnum, (int)transferLen, _urbIsoBuf.AsSpan(0, isoDescLen), ct);
                     }
                     else if (ep == 2 && direction == 1 && isoDescLen > 0)
                     {
                         // Isochronous IN (2ch 48 kHz microphone — silence fallback)
-                        CompleteIsoIn(seqnum, (int)transferLen, _urbIsoBuf.AsSpan(0, isoDescLen));
+                        CompleteIsoIn(seqnum, (int)transferLen, _urbIsoBuf.AsSpan(0, isoDescLen), ct);
                     }
                     else
                     {
@@ -600,14 +598,14 @@ public sealed class UsbIpServer : IDisposable
         return totalLen;
     }
 
-    private void CompleteIsoOut(uint seqnum, int transferLen, ReadOnlySpan<byte> isoDescs)
+    private void CompleteIsoOut(uint seqnum, int transferLen, ReadOnlySpan<byte> isoDescs, CancellationToken ct)
     {
         int packets = isoDescs.Length / 16;
         // Pace ISO OUT completions on a real-time 1 kHz USB High-Speed frame clock (1.0 ms per ISO packet)
-        // so Windows usbaudio.sys streams at true 48 kHz instead of bursting 4x faster and overflowing the ring!
+        // OFF the TCP read loop so EP1 never stalls EP2/EP3/EP4 and usbaudio.sys streams at exact 48.000 kHz!
         long now = Stopwatch.GetTimestamp();
         long frameTicks = (long)(Stopwatch.Frequency * (Math.Max(1, packets) * 0.001));
-        long maxLagTicks = (long)(Stopwatch.Frequency * 0.025);
+        long maxLagTicks = (long)(Stopwatch.Frequency * 0.030);
         long next = Interlocked.Read(ref _nextIsoOutTicks);
         if (next == 0 || (now - next) > maxLagTicks)
             next = now + frameTicks;
@@ -615,17 +613,66 @@ public sealed class UsbIpServer : IDisposable
             next += frameTicks;
         Interlocked.Exchange(ref _nextIsoOutTicks, next);
 
+        int isoLen = isoDescs.Length;
+        byte[] rentedReply = ArrayPool<byte>.Shared.Rent(isoLen);
+        BuildIsoReplyDescs(isoDescs, rentedReply.AsSpan(0, isoLen), packets);
+
         long remaining = next - now;
-        if (remaining > 0)
+        if (remaining <= 0)
         {
-            int waitMs = (int)(remaining * 1000 / Stopwatch.Frequency);
-            if (waitMs >= 1)
-                Thread.Sleep(waitMs);
+            try
+            {
+                SendRetSubmit(seqnum, 0, transferLen, payload: ReadOnlySpan<byte>.Empty, isoDescs: rentedReply.AsSpan(0, isoLen), errorCount: 0, numberOfPackets: packets);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rentedReply);
+            }
+            return;
         }
 
-        if (_replyIsoOutBuf.Length < isoDescs.Length)
-            _replyIsoOutBuf = new byte[isoDescs.Length];
-        var replyIso = _replyIsoOutBuf.AsSpan(0, isoDescs.Length);
+        _ = CompleteIsoDelayedAsync(seqnum, transferLen, rentedReply, isoLen, packets, sendSilentInPayload: false, deadlineTicks: next, ct);
+    }
+
+    private void CompleteIsoIn(uint seqnum, int transferLen, ReadOnlySpan<byte> isoDescs, CancellationToken ct)
+    {
+        int packets = isoDescs.Length / 16;
+        long now = Stopwatch.GetTimestamp();
+        long frameTicks = (long)(Stopwatch.Frequency * (Math.Max(1, packets) * 0.001));
+        long maxLagTicks = (long)(Stopwatch.Frequency * 0.030);
+        long next = Interlocked.Read(ref _lastIsoInDoneTicks);
+        if (next == 0 || (now - next) > maxLagTicks)
+            next = now + frameTicks;
+        else
+            next += frameTicks;
+        Interlocked.Exchange(ref _lastIsoInDoneTicks, next);
+
+        int isoLen = isoDescs.Length;
+        byte[] rentedReply = ArrayPool<byte>.Shared.Rent(isoLen);
+        BuildIsoReplyDescs(isoDescs, rentedReply.AsSpan(0, isoLen), packets);
+
+        if (_silentIsoInBuf.Length < transferLen)
+            _silentIsoInBuf = new byte[transferLen];
+
+        long remaining = next - now;
+        if (remaining <= 0)
+        {
+            try
+            {
+                SendRetSubmit(seqnum, 0, transferLen, payload: _silentIsoInBuf.AsSpan(0, transferLen), isoDescs: rentedReply.AsSpan(0, isoLen), errorCount: 0, numberOfPackets: packets);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rentedReply);
+            }
+            return;
+        }
+
+        _ = CompleteIsoDelayedAsync(seqnum, transferLen, rentedReply, isoLen, packets, sendSilentInPayload: true, deadlineTicks: next, ct);
+    }
+
+    private static void BuildIsoReplyDescs(ReadOnlySpan<byte> isoDescs, Span<byte> replyIso, int packets)
+    {
         for (int i = 0; i < packets; i++)
         {
             int o = i * 16;
@@ -634,39 +681,44 @@ public sealed class UsbIpServer : IDisposable
             BinaryPrimitives.WriteUInt32BigEndian(replyIso.Slice(o + 8, 4), pktLen); // actual_length
             BinaryPrimitives.WriteUInt32BigEndian(replyIso.Slice(o + 12, 4), 0); // status = OK
         }
-
-        SendRetSubmit(seqnum, 0, transferLen, payload: ReadOnlySpan<byte>.Empty, isoDescs: replyIso, errorCount: 0, numberOfPackets: packets);
     }
 
-    private void CompleteIsoIn(uint seqnum, int transferLen, ReadOnlySpan<byte> isoDescs)
+    private async Task CompleteIsoDelayedAsync(
+        uint seqnum,
+        int transferLen,
+        byte[] rentedReply,
+        int isoLen,
+        int packets,
+        bool sendSilentInPayload,
+        long deadlineTicks,
+        CancellationToken ct)
     {
-        int packets = isoDescs.Length / 16;
-        long now = Stopwatch.GetTimestamp();
-        long targetTicks = (long)(Stopwatch.Frequency * (Math.Max(1, packets) * 0.001));
-        long prev = Interlocked.Read(ref _lastIsoInDoneTicks);
-        if (prev != 0 && (now - prev) < targetTicks)
+        try
         {
-            int waitMs = (int)((targetTicks - (now - prev)) * 1000 / Stopwatch.Frequency);
-            if (waitMs > 0) Thread.Sleep(waitMs);
-        }
-        Interlocked.Exchange(ref _lastIsoInDoneTicks, Stopwatch.GetTimestamp());
+            long remTicks = deadlineTicks - Stopwatch.GetTimestamp();
+            int waitMs = (int)(remTicks * 1000 / Stopwatch.Frequency);
+            if (waitMs >= 1)
+                await Task.Delay(waitMs, ct).ConfigureAwait(false);
 
-        if (_replyIsoInBuf.Length < isoDescs.Length)
-            _replyIsoInBuf = new byte[isoDescs.Length];
-        var replyIso = _replyIsoInBuf.AsSpan(0, isoDescs.Length);
-        for (int i = 0; i < packets; i++)
+            if (ct.IsCancellationRequested || _stream == null)
+                return;
+
+            SendIsoReply(seqnum, transferLen, rentedReply, isoLen, packets, sendSilentInPayload);
+        }
+        catch (OperationCanceledException) { }
+        catch { }
+        finally
         {
-            int o = i * 16;
-            uint pktLen = BinaryPrimitives.ReadUInt32BigEndian(isoDescs.Slice(o + 4, 4));
-            isoDescs.Slice(o, 8).CopyTo(replyIso.Slice(o, 8));
-            BinaryPrimitives.WriteUInt32BigEndian(replyIso.Slice(o + 8, 4), pktLen);
-            BinaryPrimitives.WriteUInt32BigEndian(replyIso.Slice(o + 12, 4), 0);
+            ArrayPool<byte>.Shared.Return(rentedReply);
         }
+    }
 
-        // Send silent 48 kHz stereo mic frames using a reusable zeroed buffer (0 allocations).
-        if (_silentIsoInBuf.Length < transferLen)
-            _silentIsoInBuf = new byte[transferLen];
-        SendRetSubmit(seqnum, 0, transferLen, payload: _silentIsoInBuf.AsSpan(0, transferLen), isoDescs: replyIso, errorCount: 0, numberOfPackets: packets);
+    private void SendIsoReply(uint seqnum, int transferLen, byte[] replyIso, int isoLen, int packets, bool sendSilentInPayload)
+    {
+        var payload = sendSilentInPayload
+            ? _silentIsoInBuf.AsSpan(0, Math.Min(transferLen, _silentIsoInBuf.Length))
+            : ReadOnlySpan<byte>.Empty;
+        SendRetSubmit(seqnum, 0, transferLen, payload: payload, isoDescs: replyIso.AsSpan(0, isoLen), errorCount: 0, numberOfPackets: packets);
     }
 
     private void SendOpRepImport(NetworkStream stream)

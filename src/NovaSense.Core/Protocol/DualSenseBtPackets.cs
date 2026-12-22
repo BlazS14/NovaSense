@@ -37,10 +37,13 @@ public static class DualSenseBtPackets
         pkt[3] = 0x3F; // Sub-block length (63 bytes)
 
         // Common DualSense state payload starts at pkt[4]:
-        pkt[4 + 0] = 0x00;          // valid_flag0
-        pkt[4 + 1] = 0x56;          // valid_flag1: 0x02 (power save) | 0x04 (lightbar RGB) | 0x10 (player LEDs) | 0x40 (full motor power)
+        pkt[4 + 0] = 0x30;          // valid_flag0: apply headphone (0x10) + speaker (0x20) volume defaults
+        pkt[4 + 1] = 0x76;          // valid_flag1: 0x02 (power save) | 0x04 (lightbar RGB) | 0x10 (player LEDs) | 0x20 (haptics LPF) | 0x40 (full motor power)
+        pkt[4 + 4] = 0x64;          // headphone_volume: 100%
+        pkt[4 + 5] = 0x64;          // speaker_volume: 100%
         pkt[4 + 9] = 0x00;          // power_save_control: unmute haptics & audio
         pkt[4 + 36] = 0x00;         // reduce_motor_power: 0 dB (100% full actuator & trigger force)
+        pkt[4 + 37] = 0x02;         // audio_control2: +6 dB speaker preamp gain
         pkt[4 + 38] = 0x02;         // valid_flag2: LIGHTBAR_SETUP_CONTROL_ENABLE
         pkt[4 + 41] = 0x02;         // lightbar_setup: fade out default BT blue / unlock host RGB
         pkt[4 + 42] = 0x00;         // led_brightness: high
@@ -87,9 +90,9 @@ public static class DualSenseBtPackets
         // Ensure payload offsets match DualSense state struct starting at pkt[3]:
         if (hapticsStreaming || unlockLightbarSetup)
         {
-            // Explicitly ensure DualSense Bluetooth firmware keeps full 100% actuator power (0 dB attenuation)
-            // and never leaves haptics/audio muted in power_save_control!
-            pkt[3 + 1] |= 0x42; // valid_flag1: POWER_SAVE_CONTROL_ENABLE (0x02) | VIBRATION_ATTENUATION_ENABLE (0x40)
+            // Explicitly ensure DualSense Bluetooth firmware keeps full 100% actuator power (0 dB attenuation),
+            // enables the hardware haptics LPF, and never leaves haptics/audio muted in power_save_control!
+            pkt[3 + 1] |= 0x62; // valid_flag1: POWER_SAVE_CONTROL (0x02) | HAPTICS_LPF (0x20) | VIBRATION_ATTENUATION (0x40)
             pkt[3 + 9] &= unchecked((byte)~0x8C); // Clear HAPTICS(0x04) | AUDIO(0x08) | HAPTICS_MUTE(0x80)
             pkt[3 + 36] = 0x00; // reduce_motor_power: 0 = full 100% rumble/haptics & trigger strength
         }
@@ -170,7 +173,7 @@ public static class DualSenseBtPackets
         ref byte sequence,
         ref byte blockCounter,
         ReadOnlySpan<sbyte> haptics128,
-        byte audioGain = 0x80)
+        byte audioGain = 0xFF)
     {
         var pkt = new byte[BtCompactHaptics33Length];
         pkt[0] = 0x33;
@@ -208,7 +211,7 @@ public static class DualSenseBtPackets
         ReadOnlySpan<byte> opusFrame2,
         bool speakerActive,
         bool headphonesPlugged,
-        byte audioGain = 0x80)
+        byte audioGain = 0xFF)
     {
         var pkt = new byte[BtAudio39Length];
         pkt[0] = 0x39;

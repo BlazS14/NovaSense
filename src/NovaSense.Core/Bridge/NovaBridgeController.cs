@@ -1168,7 +1168,7 @@ public sealed class NovaBridgeController : IDisposable
                     else
                     {
                         nextSendMs = sw.Elapsed.TotalMilliseconds;
-                        Thread.Sleep(5);
+                        Thread.Sleep(_audio.IsAudioActive ? 1 : 5);
                     }
                 }
             }, sessionCts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);

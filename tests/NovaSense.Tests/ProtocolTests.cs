@@ -160,7 +160,7 @@ public sealed class ProtocolTests
         Assert.Equal(0x00, pkt[3 + 38] & 0x04);
         Assert.Equal(0, pkt[3 + 2]);
         Assert.Equal(0, pkt[3 + 3]);
-        Assert.Equal(0x42, pkt[3 + 1] & 0x42); // Power save & vibration attenuation unlocked
+        Assert.Equal(0x62, pkt[3 + 1] & 0x62); // Power save, haptics LPF & vibration attenuation unlocked
         Assert.Equal(0x00, pkt[3 + 36]);       // reduce_motor_power = 0 (100% full actuator strength)
         Assert.Equal(0x14, pkt[3 + 1] & 0x1C); // 0x04 RGB + 0x10 Player LEDs set, 0x08 reset cleared
         Assert.Equal(0x00, pkt[3 + 42]);       // LED brightness high
@@ -177,7 +177,7 @@ public sealed class ProtocolTests
         Assert.Equal((byte)(5 << 4), unlock[1]);
         Assert.Equal(0x90, unlock[2]);
         Assert.Equal(0x3F, unlock[3]);
-        Assert.Equal(0x56, unlock[5]); // 0x14 lights + 0x42 full actuator power unlock
+        Assert.Equal(0x76, unlock[5]); // 0x14 lights + 0x62 full actuator power & haptics LPF unlock
         Assert.Equal(0x02, unlock[42]);
         Assert.Equal(0x02, unlock[45]);
         Assert.Equal(0x07, unlock[47]);
@@ -219,6 +219,10 @@ public sealed class ProtocolTests
         Assert.Equal(547, pkt.Length);
         Assert.Equal(0x39, pkt[0]);
         Assert.Equal(0xFE, pkt[4]);
+        Assert.Equal(0xFF, pkt[5]); // Full 100% hardware audio/haptics gain
+        Assert.Equal(0xFF, pkt[6]);
+        Assert.Equal(0xFF, pkt[7]);
+        Assert.Equal(0xFF, pkt[8]);
         Assert.Equal(0xD2, pkt[10]);
         Assert.Equal(0x40, pkt[11]);
         Assert.Equal(0xD3, pkt[140]);
