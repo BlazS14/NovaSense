@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="NovaSense — DualSense Control Center"
+        Icon="pack://application:,,,/Assets/novasense.ico"
         Width="1080" Height="700" MinWidth="920" MinHeight="600"
         Background="{StaticResource BgBrush}"
         Foreground="{StaticResource TextPrimary}"
@@ -25,16 +26,12 @@
                 </Grid.RowDefinitions>
 
                 <!-- Brand Header -->
-                <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,18">
-                    <Border Width="32" Height="32" CornerRadius="9" Margin="0,0,10,0">
-                        <Border.Background>
-                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                <GradientStop Color="#3E8BFF" Offset="0" />
-                                <GradientStop Color="#22D3EE" Offset="1" />
-                            </LinearGradientBrush>
-                        </Border.Background>
-                        <TextBlock Text="&#xE7FC;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
+                <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,0,18">
+                    <Image Source="pack://application:,,,/Assets/novasense-icon.png"
+                           Width="36" Height="36"
+                           RenderOptions.BitmapScalingMode="HighQuality"
+                           Margin="0,0,10,0"
+                           VerticalAlignment="Center" />
                     <StackPanel VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="NovaSense" FontSize="17" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" />

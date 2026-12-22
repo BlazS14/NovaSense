@@ -1,6 +1,12 @@
+<p align="left">
+  <img src="assets/novasense-icon.png" alt="NovaSense Icon" width="76" align="left" />
+</p>
+
 # NovaSense v2.0
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/C0S12CWDPD)
+
+<br clear="left"/>
 
 A standalone, clean-room Windows wireless **DualSense** & **DualSense Edge** virtual-USB bridge and control center written in **C# / .NET 8** using the `usbip-win2` and `HidHide` kernel drivers.
 
