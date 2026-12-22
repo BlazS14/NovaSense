@@ -115,6 +115,7 @@ public sealed class NovaBridgeController : IDisposable
     public event Action<BridgeStatusSnapshot>? StatusChanged;
     public event Action<int>? LowBatteryAlert;
     public event Action<bool>? TouchpadMouseToggled;
+    public event Action<bool>? GyroMouseToggled;
     public event Action<string>? NotificationRequested;
 
     public NovaBridgeController(NovaSettings settings)
@@ -495,6 +496,26 @@ public sealed class NovaBridgeController : IDisposable
                 else if (label.Contains("Alt+Tab", StringComparison.OrdinalIgnoreCase) || label.Contains("Desktop", StringComparison.OrdinalIgnoreCase))
                     _lightbar.TriggerFlash(0, 200, 255, 250);
                 _stateDirty = true;
+            };
+
+            _shortcuts.ToggleGyroMouseRequested += () =>
+            {
+                bool next = !_owner._settings.GyroMouseEnabled;
+                _owner._settings.GyroMouseEnabled = next;
+                _owner._settings.Save();
+                _lightbar.TriggerFlash(next ? (byte)0 : (byte)255, next ? (byte)220 : (byte)110, next ? (byte)255 : (byte)0, 380);
+                _stateDirty = true;
+                _owner.GyroMouseToggled?.Invoke(next);
+            };
+
+            _shortcuts.ToggleTouchpadMouseRequested += () =>
+            {
+                bool next = !_owner._settings.TouchpadMouseEnabled;
+                _owner._settings.TouchpadMouseEnabled = next;
+                _owner._settings.Save();
+                _lightbar.TriggerFlash(next ? (byte)0 : (byte)255, next ? (byte)230 : (byte)65, next ? (byte)120 : (byte)65, 380);
+                _stateDirty = true;
+                _owner.TouchpadMouseToggled?.Invoke(next);
             };
         }
 

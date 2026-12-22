@@ -1,5 +1,7 @@
 # NovaSense v2.0
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/C0S12CWDPD)
+
 A standalone, clean-room Windows wireless **DualSense** & **DualSense Edge** virtual-USB bridge and control center written in **C# / .NET 8** using the `usbip-win2` and `HidHide` kernel drivers.
 
 Windows and games see real **High-Speed (480 Mbps) wired USB DualSense** controllers over Bluetooth — unlocking full 48 kHz 4-channel HD haptics, adaptive triggers, and built-in controller speakers wirelessly.
@@ -21,13 +23,13 @@ Windows and games see real **High-Speed (480 Mbps) wired USB DualSense** control
 - **Laptop Touchpad-to-Mouse & 6-Axis Gyro Aiming**
   - 1-finger cursor acceleration, tap-to-click, double-tap-and-hold drag, 2-finger tap right-click, 2-finger smooth vertical/horizontal scrolling, physical right-zone right-click, and **`Mute + Touchpad Click`** toggle chord.
   - Smooth sub-pixel **Gyro-to-Mouse** aiming activated via *Hold L2*, *Touch Touchpad*, *Hold Mute*, or *Always On*.
-- **Shortcuts, Idle Auto-Sleep & Windows Mic Sync**
+- **Shortcuts, Idle Auto-Sleep, Window Control & Push-to-Talk**
   - **Bluetooth Idle Auto-Sleep** (`5–60 min`) and **`PS + Options` (hold 1.5s)** instant Bluetooth power-off (`IOCTL_BTH_DISCONNECT_DEVICE`).
-  - **Windows Default Microphone Sync** wired directly to the DualSense Mute button and orange Mute LED (*Solid* or *Pulsing*).
-  - **Couch Media Shortcuts**: `PS + D-Pad Up/Down` (Volume), `PS + D-Pad Left/Right` (Prev/Next Track), `PS + Cross` (Play/Pause), `PS + Create` (Screenshot).
+  - **DualSense Mute Button Modes**: *Toggle Windows Mic*, *Push-to-Talk (Windows Mic)*, *Push-to-Mute (Windows Mic)*, or *Push-to-Talk Key* (`F13`/`F14`/`V`/`T`/`RightCtrl`) synced with the orange Mute LED.
+  - **Customizable Couch Keybinds**: Defaults for `PS + L1` (`Alt+Tab`), `PS + R1` (`Win+D` Desktop), `PS + Square` hold 1s (`Alt+F4` safe exit), `PS + Circle` (`Esc`), `PS + Triangle` (`Win+Tab`), plus bindable **Toggle Gyro-to-Mouse** & **Toggle Touchpad Mouse**, and media/volume/screenshot chords.
 - **Per-App Auto-Profiles & Live Diagnostics**
   - Automatic foreground `.exe` profile switching (e.g., auto-enable Trackpad Mouse in browsers, yield lightbar/triggers in games).
-  - Real-time stick/deadzone, trigger, 2-finger touchpad XY, IMU gyro, stereo speaker & haptics VU visualizer, and built-in **Driver Health** checker.
+  - Live interactive **Stick Deadzone/Curve Calibration Graph** (raw vs. shaped output), **Trigger Test Bench**, 2-finger touchpad XY, IMU gyro, stereo speaker & haptics VU visualizer, and built-in **Driver Health** checker.
 
 ---
 
@@ -67,3 +69,17 @@ dotnet test .\NovaSense.sln -c Release
 ## Settings & Logs
 - Settings: `%APPDATA%\NovaSense\settings.json`
 - Logs: `%LOCALAPPDATA%\NovaSense\novasense.log`
+
+---
+
+## Support Development
+
+If NovaSense improved your wireless DualSense experience on PC, consider buying me a coffee on Ko-fi!
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/C0S12CWDPD)
+
+<p align="left">
+  <a href="https://ko-fi.com/C0S12CWDPD">
+    <img src="assets/kofi-qr.png" alt="Support NovaSense on Ko-fi" width="160" />
+  </a>
+</p>

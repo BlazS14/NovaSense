@@ -107,6 +107,13 @@ public sealed class TrayController : IDisposable
         openItem.Click += (_, _) => OpenRequested?.Invoke();
         menu.Items.Add(openItem);
 
+        var kofiItem = new ToolStripMenuItem("Support NovaSense on Ko-fi");
+        kofiItem.Click += (_, _) =>
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://ko-fi.com/C0S12CWDPD") { UseShellExecute = true }); } catch { }
+        };
+        menu.Items.Add(kofiItem);
+
         var quitItem = new ToolStripMenuItem("Quit");
         quitItem.Click += (_, _) => QuitRequested?.Invoke();
         menu.Items.Add(quitItem);

@@ -74,7 +74,13 @@
                         </Border>
                         <ContentPresenter Grid.Column="1"
                                           VerticalAlignment="Center"
-                                          RecognizesAccessKey="True" />
+                                          RecognizesAccessKey="True">
+                            <ContentPresenter.Resources>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="TextWrapping" Value="Wrap" />
+                                </Style>
+                            </ContentPresenter.Resources>
+                        </ContentPresenter>
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
@@ -188,6 +194,12 @@
         <Setter Property="Background" Value="#2E1822" />
         <Setter Property="BorderBrush" Value="#63293E" />
         <Setter Property="Foreground" Value="#FF9AA8" />
+    </Style>
+
+    <Style x:Key="KofiButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Background" Value="#1A2942" />
+        <Setter Property="BorderBrush" Value="#4C78BF" />
+        <Setter Property="Foreground" Value="#A5CBFF" />
     </Style>
 
     <!-- Circular Color Swatch Button -->

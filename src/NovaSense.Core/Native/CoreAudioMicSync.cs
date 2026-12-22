@@ -89,6 +89,37 @@ public static class CoreAudioMicSync
         }
     }
 
+    public static bool TrySetDefaultMicMute(bool muted)
+    {
+        object? enumObj = null;
+        IMMDevice? dev = null;
+        object? volObj = null;
+        try
+        {
+            enumObj = new MMDeviceEnumeratorComObject();
+            var enumerator = (IMMDeviceEnumerator)enumObj;
+            if (enumerator.GetDefaultAudioEndpoint(ECapture, EConsole, out dev) != 0 || dev == null)
+                return false;
+
+            Guid iid = IID_IAudioEndpointVolume;
+            if (dev.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out volObj) != 0 || volObj is not IAudioEndpointVolume vol)
+                return false;
+
+            Guid ctx = Guid.Empty;
+            return vol.SetMute(muted, ref ctx) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (volObj != null) Marshal.ReleaseComObject(volObj);
+            if (dev != null) Marshal.ReleaseComObject(dev);
+            if (enumObj != null) Marshal.ReleaseComObject(enumObj);
+        }
+    }
+
     public static bool TryToggleDefaultMicMute(out bool newMutedState)
     {
         newMutedState = false;

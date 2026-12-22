@@ -47,9 +47,14 @@ public partial class MainWindow : Window
         PlayerLedCombo.ItemsSource = Enum.GetValues<PlayerLedMode>();
         LeftTriggerCombo.ItemsSource = Enum.GetValues<TriggerEffectPreset>();
         RightTriggerCombo.ItemsSource = Enum.GetValues<TriggerEffectPreset>();
+        DiagTriggerPresetCombo.ItemsSource = Enum.GetValues<TriggerEffectPreset>();
         LeftCurveCombo.ItemsSource = Enum.GetValues<StickResponseCurve>();
         RightCurveCombo.ItemsSource = Enum.GetValues<StickResponseCurve>();
+        DiagLeftCurveCombo.ItemsSource = Enum.GetValues<StickResponseCurve>();
+        DiagRightCurveCombo.ItemsSource = Enum.GetValues<StickResponseCurve>();
         GyroActivationCombo.ItemsSource = Enum.GetValues<GyroActivationMode>();
+        MicModeCombo.ItemsSource = Enum.GetValues<MicButtonMode>();
+        PttKeyCombo.ItemsSource = Enum.GetValues<PushToTalkKeyChoice>();
         MicLedStyleCombo.ItemsSource = Enum.GetValues<MicMuteLedStyle>();
         MultiPadPolicyCombo.ItemsSource = Enum.GetValues<MultiPadAudioPolicy>();
 
@@ -142,11 +147,21 @@ public partial class MainWindow : Window
 
             LeftCurveCombo.SelectedItem = s.LeftStickCurve;
             RightCurveCombo.SelectedItem = s.RightStickCurve;
+            DiagLeftCurveCombo.SelectedItem = s.LeftStickCurve;
+            DiagRightCurveCombo.SelectedItem = s.RightStickCurve;
             LeftDzSlider.Value = s.LeftStickDeadzone;
             LeftAntiDzSlider.Value = s.LeftStickAntiDeadzone;
             RightDzSlider.Value = s.RightStickDeadzone;
             RightAntiDzSlider.Value = s.RightStickAntiDeadzone;
+            DiagLeftDzSlider.Value = s.LeftStickDeadzone;
+            DiagLeftAntiDzSlider.Value = s.LeftStickAntiDeadzone;
+            DiagRightDzSlider.Value = s.RightStickDeadzone;
+            DiagRightAntiDzSlider.Value = s.RightStickAntiDeadzone;
+            DiagTriggerPresetCombo.SelectedItem = s.LeftTriggerPreset;
+            DiagTrigStrSlider.Value = s.LeftTriggerStrength;
+            DiagTrigHzSlider.Value = s.TriggerVibrationHz;
             UpdateStickLabels();
+            UpdateDiagTriggerLabels();
 
             // Touchpad & Gyro
             TouchpadEnabledCheck.IsChecked = s.TouchpadMouseEnabled;
@@ -177,6 +192,10 @@ public partial class MainWindow : Window
             PowerOffChordCheck.IsChecked = s.EnablePowerOffChord;
             LowBatteryAlertCheck.IsChecked = s.LowBatteryAlert;
             SyncMicCheck.IsChecked = s.SyncWindowsMicMute;
+            MicModeCombo.SelectedItem = s.MicButtonMode;
+            PttKeyCombo.SelectedItem = s.PushToTalkKey;
+            PttKeyPanel.IsEnabled = s.MicButtonMode == MicButtonMode.PushToTalkKey;
+            PttKeyPanel.Opacity = s.MicButtonMode == MicButtonMode.PushToTalkKey ? 1.0 : 0.45;
             MicLedStyleCombo.SelectedItem = s.MicMuteLedStyle;
             MediaShortcutsCheck.IsChecked = s.EnableMediaShortcuts;
             CustomKeybindsCheck.IsChecked = s.EnableCustomKeybinds;
@@ -342,30 +361,37 @@ public partial class MainWindow : Window
 
     private void UpdateDiagnosticsVisuals(NovaSense.Core.Protocol.DualSenseInputState input)
     {
-        // Sticks
-        double lx = (input.LeftStickX / 255.0) * 98.0;
-        double ly = (input.LeftStickY / 255.0) * 98.0;
-        Canvas.SetLeft(LeftStickDot, lx);
-        Canvas.SetTop(LeftStickDot, ly);
-        LeftStickText.Text = $"{input.LeftStickX}, {input.LeftStickY}";
+        var s = _bridge.Settings;
 
-        double lDzPx = Math.Max(4, _bridge.Settings.LeftStickDeadzone * 104.0);
+        // Left stick: hollow raw dot + solid shaped dot (after Deadzone, Anti-Deadzone & Curve!)
+        var (shapedLx, shapedLy) = NovaSense.Core.Protocol.DualSenseInputState.ShapeStick(
+            input.LeftStickX, input.LeftStickY, s.LeftStickDeadzone, s.LeftStickAntiDeadzone, s.LeftStickCurve);
+        Canvas.SetLeft(LeftRawDot, (input.LeftStickX / 255.0) * 104.0);
+        Canvas.SetTop(LeftRawDot, (input.LeftStickY / 255.0) * 104.0);
+        Canvas.SetLeft(LeftStickDot, (shapedLx / 255.0) * 102.0);
+        Canvas.SetTop(LeftStickDot, (shapedLy / 255.0) * 102.0);
+        LeftStickText.Text = $"Raw {input.LeftStickX},{input.LeftStickY} → {shapedLx},{shapedLy}";
+
+        double lDzPx = Math.Max(4, s.LeftStickDeadzone * 110.0);
         LeftDzRing.Width = lDzPx;
         LeftDzRing.Height = lDzPx;
-        Canvas.SetLeft(LeftDzRing, (110 - lDzPx) / 2.0);
-        Canvas.SetTop(LeftDzRing, (110 - lDzPx) / 2.0);
+        Canvas.SetLeft(LeftDzRing, (116 - lDzPx) / 2.0);
+        Canvas.SetTop(LeftDzRing, (116 - lDzPx) / 2.0);
 
-        double rx = (input.RightStickX / 255.0) * 98.0;
-        double ry = (input.RightStickY / 255.0) * 98.0;
-        Canvas.SetLeft(RightStickDot, rx);
-        Canvas.SetTop(RightStickDot, ry);
-        RightStickText.Text = $"{input.RightStickX}, {input.RightStickY}";
+        // Right stick: hollow raw dot + solid shaped dot
+        var (shapedRx, shapedRy) = NovaSense.Core.Protocol.DualSenseInputState.ShapeStick(
+            input.RightStickX, input.RightStickY, s.RightStickDeadzone, s.RightStickAntiDeadzone, s.RightStickCurve);
+        Canvas.SetLeft(RightRawDot, (input.RightStickX / 255.0) * 104.0);
+        Canvas.SetTop(RightRawDot, (input.RightStickY / 255.0) * 104.0);
+        Canvas.SetLeft(RightStickDot, (shapedRx / 255.0) * 102.0);
+        Canvas.SetTop(RightStickDot, (shapedRy / 255.0) * 102.0);
+        RightStickText.Text = $"Raw {input.RightStickX},{input.RightStickY} → {shapedRx},{shapedRy}";
 
-        double rDzPx = Math.Max(4, _bridge.Settings.RightStickDeadzone * 104.0);
+        double rDzPx = Math.Max(4, s.RightStickDeadzone * 110.0);
         RightDzRing.Width = rDzPx;
         RightDzRing.Height = rDzPx;
-        Canvas.SetLeft(RightDzRing, (110 - rDzPx) / 2.0);
-        Canvas.SetTop(RightDzRing, (110 - rDzPx) / 2.0);
+        Canvas.SetLeft(RightDzRing, (116 - rDzPx) / 2.0);
+        Canvas.SetTop(RightDzRing, (116 - rDzPx) / 2.0);
 
         // Triggers
         L2Bar.Value = input.LeftTrigger;
@@ -375,7 +401,7 @@ public partial class MainWindow : Window
 
         // Touchpad 2-Finger XY
         double tpW = Math.Max(140, TouchpadCanvas.ActualWidth);
-        double tpH = Math.Max(90, TouchpadCanvas.ActualHeight);
+        double tpH = Math.Max(56, TouchpadCanvas.ActualHeight);
         UpdateTouchDot(TouchDot0, input.Touch0, tpW, tpH);
         UpdateTouchDot(TouchDot1, input.Touch1, tpW, tpH);
 
@@ -620,10 +646,104 @@ public partial class MainWindow : Window
     private void UpdateStickLabels()
     {
         if (LeftDzVal == null || RightAntiDzVal == null) return;
-        LeftDzVal.Text = $"{(int)Math.Round(LeftDzSlider.Value * 100)}%";
-        LeftAntiDzVal.Text = $"{(int)Math.Round(LeftAntiDzSlider.Value * 100)}%";
-        RightDzVal.Text = $"{(int)Math.Round(RightDzSlider.Value * 100)}%";
-        RightAntiDzVal.Text = $"{(int)Math.Round(RightAntiDzSlider.Value * 100)}%";
+        string lDz = $"{(int)Math.Round(LeftDzSlider.Value * 100)}%";
+        string lAdz = $"{(int)Math.Round(LeftAntiDzSlider.Value * 100)}%";
+        string rDz = $"{(int)Math.Round(RightDzSlider.Value * 100)}%";
+        string rAdz = $"{(int)Math.Round(RightAntiDzSlider.Value * 100)}%";
+        LeftDzVal.Text = lDz;
+        LeftAntiDzVal.Text = lAdz;
+        RightDzVal.Text = rDz;
+        RightAntiDzVal.Text = rAdz;
+        if (DiagLeftDzVal != null)
+        {
+            DiagLeftDzVal.Text = lDz;
+            DiagLeftAntiDzVal.Text = lAdz;
+            DiagRightDzVal.Text = rDz;
+            DiagRightAntiDzVal.Text = rAdz;
+        }
+    }
+
+    private void UpdateDiagTriggerLabels()
+    {
+        if (DiagTrigStrVal == null || DiagTrigHzVal == null) return;
+        DiagTrigStrVal.Text = ((int)DiagTrigStrSlider.Value).ToString();
+        DiagTrigHzVal.Text = $"{(int)DiagTrigHzSlider.Value}Hz";
+    }
+
+    private void OnDiagStickSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.LeftStickDeadzone = DiagLeftDzSlider.Value;
+        s.LeftStickAntiDeadzone = DiagLeftAntiDzSlider.Value;
+        s.RightStickDeadzone = DiagRightDzSlider.Value;
+        s.RightStickAntiDeadzone = DiagRightAntiDzSlider.Value;
+        _loading = true;
+        LeftDzSlider.Value = s.LeftStickDeadzone;
+        LeftAntiDzSlider.Value = s.LeftStickAntiDeadzone;
+        RightDzSlider.Value = s.RightStickDeadzone;
+        RightAntiDzSlider.Value = s.RightStickAntiDeadzone;
+        _loading = false;
+        UpdateStickLabels();
+        s.Save();
+    }
+
+    private void OnDiagStickCurveChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        if (DiagLeftCurveCombo.SelectedItem is StickResponseCurve lc) s.LeftStickCurve = lc;
+        if (DiagRightCurveCombo.SelectedItem is StickResponseCurve rc) s.RightStickCurve = rc;
+        _loading = true;
+        LeftCurveCombo.SelectedItem = s.LeftStickCurve;
+        RightCurveCombo.SelectedItem = s.RightStickCurve;
+        _loading = false;
+        s.Save();
+    }
+
+    private void OnDiagTriggerChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        if (DiagTriggerPresetCombo.SelectedItem is TriggerEffectPreset p)
+        {
+            s.LeftTriggerPreset = p;
+            s.RightTriggerPreset = p;
+            s.LinkTriggers = true;
+        }
+        s.Save();
+        SyncFromSettings();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnDiagTriggerSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        int str = (int)Math.Round(DiagTrigStrSlider.Value);
+        int hz = (int)Math.Round(DiagTrigHzSlider.Value);
+        s.LeftTriggerStrength = str;
+        s.RightTriggerStrength = str;
+        s.TriggerVibrationHz = hz;
+        _loading = true;
+        LeftTrigStrSlider.Value = str;
+        RightTrigStrSlider.Value = str;
+        TriggerHzSlider.Value = hz;
+        _loading = false;
+        UpdateTriggerLabels();
+        UpdateDiagTriggerLabels();
+        s.Save();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnReleaseTriggersClick(object sender, RoutedEventArgs e)
+    {
+        var s = _bridge.Settings;
+        s.LeftTriggerPreset = TriggerEffectPreset.Off;
+        s.RightTriggerPreset = TriggerEffectPreset.Off;
+        s.Save();
+        SyncFromSettings();
+        _bridge.NotifySettingsChanged();
     }
 
     private void OnTouchpadSettingChanged(object sender, RoutedEventArgs e)
@@ -702,6 +822,10 @@ public partial class MainWindow : Window
         var s = _bridge.Settings;
         s.EnablePowerOffChord = PowerOffChordCheck.IsChecked == true;
         s.SyncWindowsMicMute = SyncMicCheck.IsChecked == true;
+        if (MicModeCombo.SelectedItem is MicButtonMode mm) s.MicButtonMode = mm;
+        if (PttKeyCombo.SelectedItem is PushToTalkKeyChoice pk) s.PushToTalkKey = pk;
+        PttKeyPanel.IsEnabled = s.MicButtonMode == MicButtonMode.PushToTalkKey;
+        PttKeyPanel.Opacity = s.MicButtonMode == MicButtonMode.PushToTalkKey ? 1.0 : 0.45;
         if (MicLedStyleCombo.SelectedItem is MicMuteLedStyle st) s.MicMuteLedStyle = st;
         s.EnableMediaShortcuts = MediaShortcutsCheck.IsChecked == true;
         s.EnableCustomKeybinds = CustomKeybindsCheck.IsChecked == true;
@@ -930,6 +1054,15 @@ public partial class MainWindow : Window
     private void OnPowerOffAllClick(object sender, RoutedEventArgs e) => _bridge.PowerOffAll();
     private void OnRecheckDriversClick(object sender, RoutedEventArgs e) => RefreshDriverHealth();
     private void OnHideToTrayClick(object sender, RoutedEventArgs e) => Hide();
+
+    private void OnOpenKofiClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("https://ko-fi.com/C0S12CWDPD") { UseShellExecute = true });
+        }
+        catch { }
+    }
 
     private void OnRunDriverSetupClick(object sender, RoutedEventArgs e)
     {

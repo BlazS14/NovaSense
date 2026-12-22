@@ -60,6 +60,24 @@ public enum MicMuteLedStyle
     Off
 }
 
+public enum MicButtonMode
+{
+    ToggleWindowsMic,
+    PushToTalkWindowsMic,
+    PushToMuteWindowsMic,
+    PushToTalkKey,
+    Disabled
+}
+
+public enum PushToTalkKeyChoice
+{
+    F13,
+    F14,
+    V,
+    T,
+    RightCtrl
+}
+
 public enum ControllerChord
 {
     PsL1,
@@ -87,7 +105,9 @@ public enum KeybindAction
     GameBarWinG,
     TaskManager,
     VolumeMute,
-    Screenshot
+    Screenshot,
+    ToggleGyroMouse,
+    ToggleTouchpadMouse
 }
 
 public sealed class ControllerKeybind
@@ -206,6 +226,8 @@ public sealed class NovaSettings
     public bool EnablePowerOffChord { get; set; } = true; // Hold PS + Options 1.5s
     public bool EnableMediaShortcuts { get; set; } = true; // PS + D-Pad / Cross / Create
     public bool SyncWindowsMicMute { get; set; } = true;
+    public MicButtonMode MicButtonMode { get; set; } = MicButtonMode.ToggleWindowsMic;
+    public PushToTalkKeyChoice PushToTalkKey { get; set; } = PushToTalkKeyChoice.F13;
     public MicMuteLedStyle MicMuteLedStyle { get; set; } = MicMuteLedStyle.SolidWhenMuted;
     public bool EnableCustomKeybinds { get; set; } = true;
     public List<ControllerKeybind> Keybinds { get; set; } = CreateDefaultKeybinds();

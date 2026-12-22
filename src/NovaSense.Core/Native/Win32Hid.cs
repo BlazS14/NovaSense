@@ -27,14 +27,19 @@ public static class Win32Hid
     public const ushort VK_RETURN = 0x0D;
     public const ushort VK_LSHIFT = 0xA0;
     public const ushort VK_LCONTROL = 0xA2;
+    public const ushort VK_RCONTROL = 0xA3;
     public const ushort VK_LMENU = 0xA4;
     public const ushort VK_ESCAPE = 0x1B;
     public const ushort VK_SNAPSHOT = 0x2C;
     public const ushort VK_D = 0x44;
     public const ushort VK_G = 0x47;
+    public const ushort VK_T = 0x54;
+    public const ushort VK_V = 0x56;
     public const ushort VK_LWIN = 0x5B;
     public const ushort VK_F4 = 0x73;
     public const ushort VK_F11 = 0x7A;
+    public const ushort VK_F13 = 0x7C;
+    public const ushort VK_F14 = 0x7D;
     public const ushort VK_VOLUME_MUTE = 0xAD;
     public const ushort VK_VOLUME_DOWN = 0xAE;
     public const ushort VK_VOLUME_UP = 0xAF;
@@ -289,7 +294,7 @@ public static class Win32Hid
     private static INPUT MakeKeyInput(ushort vk, bool keyUp)
     {
         uint flags = keyUp ? KEYEVENTF_KEYUP : 0;
-        if (vk is VK_LWIN or VK_SNAPSHOT)
+        if (vk is VK_LWIN or VK_SNAPSHOT or VK_RCONTROL)
             flags |= KEYEVENTF_EXTENDEDKEY;
         ushort scan = (ushort)MapVirtualKeyW(vk, 0);
         return new INPUT
@@ -300,6 +305,18 @@ public static class Win32Hid
                 ki = new KEYBDINPUT { wVk = vk, wScan = scan, dwFlags = flags }
             }
         };
+    }
+
+    public static void SendKeyDown(ushort vk)
+    {
+        var inputs = new[] { MakeKeyInput(vk, keyUp: false) };
+        SendInput(1, inputs, Marshal.SizeOf<INPUT>());
+    }
+
+    public static void SendKeyUp(ushort vk)
+    {
+        var inputs = new[] { MakeKeyInput(vk, keyUp: true) };
+        SendInput(1, inputs, Marshal.SizeOf<INPUT>());
     }
 
     public static void SendVirtualKeyPress(ushort vk) => SendKeyCombo([], vk);

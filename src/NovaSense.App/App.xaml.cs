@@ -82,7 +82,12 @@ public partial class App : System.Windows.Application
         _bridge.TouchpadMouseToggled += enabled => Dispatcher.BeginInvoke(() =>
         {
             _window?.SyncFromSettings();
-            _tray?.ShowBalloon("Touchpad Mouse", enabled ? "Laptop trackpad mode enabled (Mute + Touchpad to toggle)." : "Laptop trackpad mode disabled.", System.Windows.Forms.ToolTipIcon.Info);
+            _tray?.ShowBalloon("Touchpad Mouse", enabled ? "Laptop trackpad mode enabled." : "Laptop trackpad mode disabled.", System.Windows.Forms.ToolTipIcon.Info);
+        });
+        _bridge.GyroMouseToggled += enabled => Dispatcher.BeginInvoke(() =>
+        {
+            _window?.SyncFromSettings();
+            _tray?.ShowBalloon("Gyro-to-Mouse", enabled ? "Gyro mouse aiming enabled." : "Gyro mouse aiming disabled.", System.Windows.Forms.ToolTipIcon.Info);
         });
         _bridge.NotificationRequested += msg => Dispatcher.BeginInvoke(() =>
         {

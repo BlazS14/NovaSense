@@ -26,6 +26,7 @@ public sealed class FeatureEnginesTests
     {
         public int VolUp, VolDown, Next, Prev, PlayPause, Screenshot;
         public List<KeybindAction> ExecutedKeybinds { get; } = [];
+        public List<(PushToTalkKeyChoice Key, bool Pressed)> PttKeyEvents { get; } = [];
         public bool MicMuted;
         public void VolumeUp() => VolUp++;
         public void VolumeDown() => VolDown++;
@@ -34,7 +35,9 @@ public sealed class FeatureEnginesTests
         public void MediaPlayPause() => PlayPause++;
         public void TakeScreenshot() => Screenshot++;
         public void ExecuteKeybind(KeybindAction action) => ExecutedKeybinds.Add(action);
+        public void SetPushToTalkKey(PushToTalkKeyChoice key, bool pressed) => PttKeyEvents.Add((key, pressed));
         public bool TryToggleMicMute(out bool newMutedState) { MicMuted = !MicMuted; newMutedState = MicMuted; return true; }
+        public bool TrySetMicMute(bool muted) { MicMuted = muted; return true; }
         public bool TryGetMicMuted(out bool muted) { muted = MicMuted; return true; }
     }
 
@@ -229,6 +232,47 @@ public sealed class FeatureEnginesTests
         Assert.Equal((byte)0, b);
         var (_, g2, b2) = LightbarEngine.CalibrateForHardwareLed(255, 80, 80, true);
         Assert.True(g2 < 30 && b2 < 30);
+    }
+
+    [Fact]
+    public void MicPushToTalk_AndGyroKeybindToggle_WorkAsExpected()
+    {
+        var actions = new FakeActions();
+        var engine = new ShortcutsAndPowerEngine(actions);
+        int gyroToggles = 0;
+        engine.ToggleGyroMouseRequested += () => gyroToggles++;
+
+        var s = new NovaSettings
+        {
+            SyncWindowsMicMute = true,
+            MicButtonMode = MicButtonMode.PushToTalkWindowsMic,
+            EnableCustomKeybinds = true,
+            Keybinds = [new ControllerKeybind { Chord = ControllerChord.CreateOptions, Action = KeybindAction.ToggleGyroMouse, Enabled = true }]
+        };
+
+        // Idle in Push-to-Talk Windows Mic mode -> muted
+        engine.Process(new DualSenseInputState { MuteButton = false }, s, 1000);
+        Assert.True(actions.MicMuted);
+
+        // Hold Mute button -> unmuted (talking!)
+        engine.Process(new DualSenseInputState { MuteButton = true }, s, 1100);
+        Assert.False(actions.MicMuted);
+
+        // Release Mute button -> re-muted
+        engine.Process(new DualSenseInputState { MuteButton = false }, s, 1200);
+        Assert.True(actions.MicMuted);
+
+        // Switch to PushToTalkKey (F13) -> hold sends keydown, release sends keyup
+        s.MicButtonMode = MicButtonMode.PushToTalkKey;
+        s.PushToTalkKey = PushToTalkKeyChoice.F13;
+        engine.Process(new DualSenseInputState { MuteButton = true }, s, 1300);
+        engine.Process(new DualSenseInputState { MuteButton = false }, s, 1400);
+        Assert.Contains((PushToTalkKeyChoice.F13, true), actions.PttKeyEvents);
+        Assert.Contains((PushToTalkKeyChoice.F13, false), actions.PttKeyEvents);
+
+        // Custom chord toggles Gyro Mouse
+        engine.Process(new DualSenseInputState { Create = true, Options = true }, s, 1500);
+        Assert.Equal(1, gyroToggles);
     }
 
     [Fact]

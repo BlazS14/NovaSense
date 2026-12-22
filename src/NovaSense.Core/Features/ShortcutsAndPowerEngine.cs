@@ -13,7 +13,9 @@ public interface ISystemShortcutActions
     void MediaPlayPause();
     void TakeScreenshot();
     void ExecuteKeybind(KeybindAction action);
+    void SetPushToTalkKey(PushToTalkKeyChoice key, bool pressed);
     bool TryToggleMicMute(out bool newMutedState);
+    bool TrySetMicMute(bool muted);
     bool TryGetMicMuted(out bool muted);
 }
 
@@ -25,6 +27,21 @@ public sealed class Win32SystemShortcutActions : ISystemShortcutActions
     public void MediaPrev() => Win32Hid.SendVirtualKeyPress(Win32Hid.VK_MEDIA_PREV_TRACK);
     public void MediaPlayPause() => Win32Hid.SendVirtualKeyPress(Win32Hid.VK_MEDIA_PLAY_PAUSE);
     public void TakeScreenshot() => Win32Hid.SendScreenshotShortcut();
+
+    public void SetPushToTalkKey(PushToTalkKeyChoice key, bool pressed)
+    {
+        ushort vk = key switch
+        {
+            PushToTalkKeyChoice.F13 => Win32Hid.VK_F13,
+            PushToTalkKeyChoice.F14 => Win32Hid.VK_F14,
+            PushToTalkKeyChoice.V => Win32Hid.VK_V,
+            PushToTalkKeyChoice.T => Win32Hid.VK_T,
+            PushToTalkKeyChoice.RightCtrl => Win32Hid.VK_RCONTROL,
+            _ => Win32Hid.VK_F13
+        };
+        if (pressed) Win32Hid.SendKeyDown(vk);
+        else Win32Hid.SendKeyUp(vk);
+    }
 
     public void ExecuteKeybind(KeybindAction action)
     {
@@ -70,13 +87,14 @@ public sealed class Win32SystemShortcutActions : ISystemShortcutActions
     }
 
     public bool TryToggleMicMute(out bool newMutedState) => CoreAudioMicSync.TryToggleDefaultMicMute(out newMutedState);
+    public bool TrySetMicMute(bool muted) => CoreAudioMicSync.TrySetDefaultMicMute(muted);
     public bool TryGetMicMuted(out bool muted) => CoreAudioMicSync.TryGetDefaultMicMuted(out muted);
 }
 
 /// <summary>
-/// Handles Couch Mode chords (PS + D-Pad / Cross / Create), customizable Windows window/exit keybinds
-/// (Alt+Tab, Win+D, Alt+F4 hold, Esc, Win+Tab, etc.), Idle Auto-Sleep timer, quick PS+Options (1.5s)
-/// Bluetooth power-off chord, and DualSense Mute button Windows Mic sync.
+/// Handles Couch Mode chords, customizable Windows window/exit &amp; Gyro/Touchpad toggle keybinds,
+/// Idle Auto-Sleep timer, quick PS+Options (1.5s) Bluetooth power-off chord, and DualSense Mute button
+/// modes (Toggle Windows Mic, Push-to-Talk Windows Mic, Push-to-Mute Windows Mic, Push-to-Talk Key).
 /// </summary>
 public sealed class ShortcutsAndPowerEngine
 {
@@ -98,15 +116,21 @@ public sealed class ShortcutsAndPowerEngine
 
     private bool _prevMute;
     private bool _muteUsedInChord;
+    private bool _pttKeyHeld;
+    private PushToTalkKeyChoice _heldPttKey;
+    private MicButtonMode _lastMicMode = MicButtonMode.ToggleWindowsMic;
     private long _lastMicPollTicks;
     private bool _isMicMuted;
 
     public bool IsMicMuted => _isMicMuted;
+    public bool IsPushToTalkTransmitting => _pttKeyHeld || (_lastMicMode == MicButtonMode.PushToTalkWindowsMic && !_isMicMuted);
     public int IdleSeconds { get; private set; }
 
     public event Action<string>? PowerOffRequested;
     public event Action<bool>? MicMuteChanged;
     public event Action<string>? ShortcutTriggered;
+    public event Action? ToggleGyroMouseRequested;
+    public event Action? ToggleTouchpadMouseRequested;
 
     public ShortcutsAndPowerEngine(ISystemShortcutActions? actions = null)
     {
@@ -118,16 +142,24 @@ public sealed class ShortcutsAndPowerEngine
 
     public byte? GetDesiredMuteLedMode(NovaSettings settings)
     {
-        if (!settings.SyncWindowsMicMute)
+        var mode = ResolveMicMode(settings);
+        if (mode == MicButtonMode.Disabled)
             return null;
 
-        if (!_isMicMuted || settings.MicMuteLedStyle == MicMuteLedStyle.Off)
+        if (settings.MicMuteLedStyle == MicMuteLedStyle.Off)
+            return 0x00;
+
+        bool ledLit = mode == MicButtonMode.PushToTalkKey ? !_pttKeyHeld : _isMicMuted;
+        if (!ledLit)
             return 0x00;
 
         return settings.MicMuteLedStyle == MicMuteLedStyle.PulseWhenMuted
             ? (byte)0x02
             : (byte)0x01;
     }
+
+    private static MicButtonMode ResolveMicMode(NovaSettings settings) =>
+        !settings.SyncWindowsMicMute ? MicButtonMode.Disabled : settings.MicButtonMode;
 
     public static bool IsChordPressed(DualSenseInputState input, ControllerChord chord) => chord switch
     {
@@ -157,6 +189,8 @@ public sealed class ShortcutsAndPowerEngine
         KeybindAction.TaskManager => "Ctrl+Shift+Esc (Task Manager)",
         KeybindAction.VolumeMute => "Mute System Audio",
         KeybindAction.Screenshot => "Screenshot",
+        KeybindAction.ToggleGyroMouse => "Toggle Gyro-to-Mouse ON/OFF",
+        KeybindAction.ToggleTouchpadMouse => "Toggle Touchpad Mouse ON/OFF",
         _ => "Disabled"
     };
 
@@ -189,6 +223,7 @@ public sealed class ShortcutsAndPowerEngine
                 IdleSeconds >= settings.IdleAutoOffMinutes * 60)
             {
                 _powerOffTriggered = true;
+                ReleasePttIfHeld();
                 PowerOffRequested?.Invoke($"Idle auto-sleep ({settings.IdleAutoOffMinutes} min)");
                 return;
             }
@@ -202,6 +237,7 @@ public sealed class ShortcutsAndPowerEngine
             else if (!_powerOffTriggered && (nowTicks - _powerOffChordStartTicks) >= 1500)
             {
                 _powerOffTriggered = true;
+                ReleasePttIfHeld();
                 PowerOffRequested?.Invoke("Quick power-off chord (PS + Options)");
                 return;
             }
@@ -211,7 +247,7 @@ public sealed class ShortcutsAndPowerEngine
             _powerOffChordStartTicks = 0;
         }
 
-        // 3. Customizable Controller Keybinds (Alt+Tab, Win+D, Alt+F4 hold, Esc, Win+Tab, etc.)
+        // 3. Customizable Controller Keybinds (Alt+Tab, Win+D, Alt+F4 hold, Toggle Gyro/Trackpad, etc.)
         if (settings.EnableCustomKeybinds && settings.Keybinds.Count > 0)
         {
             foreach (var bind in settings.Keybinds)
@@ -235,7 +271,13 @@ public sealed class ShortcutsAndPowerEngine
                     if (!_chordFired.Contains(bind.Chord) && (nowTicks - since) >= requiredHoldMs)
                     {
                         _chordFired.Add(bind.Chord);
-                        _actions.ExecuteKeybind(bind.Action);
+                        if (bind.Action == KeybindAction.ToggleGyroMouse)
+                            ToggleGyroMouseRequested?.Invoke();
+                        else if (bind.Action == KeybindAction.ToggleTouchpadMouse)
+                            ToggleTouchpadMouseRequested?.Invoke();
+                        else
+                            _actions.ExecuteKeybind(bind.Action);
+
                         ShortcutTriggered?.Invoke($"{FormatChordLabel(bind.Chord)} → {FormatActionLabel(bind.Action)}");
                     }
                 }
@@ -279,7 +321,6 @@ public sealed class ShortcutsAndPowerEngine
                 _actions.MediaNext();
                 ShortcutTriggered?.Invoke("Next Track");
             }
-            // Don't double-fire Play/Pause if user mapped PS + Cross to a custom keybind
             bool customUsesPsCross = settings.EnableCustomKeybinds &&
                 settings.Keybinds.Any(b => b.Enabled && b.Action != KeybindAction.Disabled && b.Chord == ControllerChord.PsCross);
             if (!customUsesPsCross && psCross && !_prevPsCross)
@@ -301,37 +342,108 @@ public sealed class ShortcutsAndPowerEngine
             _prevPsCreate = psCreate;
         }
 
-        // 5. Windows Mic Mute Sync (standalone Mute press on release, ignoring Mute chords)
-        if (settings.SyncWindowsMicMute)
+        // 5. DualSense Mute Button Modes (Toggle, Push-to-Talk Windows Mic, Push-to-Mute, Push-to-Talk Key)
+        var micMode = ResolveMicMode(settings);
+        if (micMode != _lastMicMode)
         {
-            if (input.MuteButton && (input.TouchpadButton || input.L1 || input.R1))
-                _muteUsedInChord = true;
-
-            if (_prevMute && !input.MuteButton)
+            ReleasePttIfHeld();
+            if (micMode == MicButtonMode.PushToTalkWindowsMic && _actions.TrySetMicMute(true))
             {
-                if (!_muteUsedInChord && _actions.TryToggleMicMute(out bool newMuted))
-                {
-                    _isMicMuted = newMuted;
-                    MicMuteChanged?.Invoke(newMuted);
-                }
-                _muteUsedInChord = false;
+                _isMicMuted = true;
+                MicMuteChanged?.Invoke(true);
             }
-            _prevMute = input.MuteButton;
-
-            if (nowTicks - _lastMicPollTicks >= 1500)
+            else if (micMode == MicButtonMode.PushToMuteWindowsMic && _actions.TrySetMicMute(false))
             {
-                _lastMicPollTicks = nowTicks;
-                if (_actions.TryGetMicMuted(out bool polled) && polled != _isMicMuted)
-                {
-                    _isMicMuted = polled;
-                    MicMuteChanged?.Invoke(polled);
-                }
+                _isMicMuted = false;
+                MicMuteChanged?.Invoke(false);
             }
+            _lastMicMode = micMode;
         }
-        else
+
+        bool muteChordBusy = input.TouchpadButton || input.L1 || input.R1;
+        if (input.MuteButton && muteChordBusy)
+            _muteUsedInChord = true;
+
+        switch (micMode)
         {
-            _prevMute = input.MuteButton;
-            _muteUsedInChord = false;
+            case MicButtonMode.ToggleWindowsMic:
+                if (_prevMute && !input.MuteButton)
+                {
+                    if (!_muteUsedInChord && _actions.TryToggleMicMute(out bool newMuted))
+                    {
+                        _isMicMuted = newMuted;
+                        MicMuteChanged?.Invoke(newMuted);
+                    }
+                    _muteUsedInChord = false;
+                }
+                if (nowTicks - _lastMicPollTicks >= 1500)
+                {
+                    _lastMicPollTicks = nowTicks;
+                    if (_actions.TryGetMicMuted(out bool polled) && polled != _isMicMuted)
+                    {
+                        _isMicMuted = polled;
+                        MicMuteChanged?.Invoke(polled);
+                    }
+                }
+                break;
+
+            case MicButtonMode.PushToTalkWindowsMic:
+                // Hold Mute button to talk (unmuted while held, muted on release!)
+                bool wantMuted = !(input.MuteButton && !muteChordBusy);
+                if (wantMuted != _isMicMuted && _actions.TrySetMicMute(wantMuted))
+                {
+                    _isMicMuted = wantMuted;
+                    MicMuteChanged?.Invoke(wantMuted);
+                }
+                if (!input.MuteButton) _muteUsedInChord = false;
+                break;
+
+            case MicButtonMode.PushToMuteWindowsMic:
+                // Hold Mute button to temporarily mute (unmuted when released!)
+                bool wantTempMute = input.MuteButton && !muteChordBusy;
+                if (wantTempMute != _isMicMuted && _actions.TrySetMicMute(wantTempMute))
+                {
+                    _isMicMuted = wantTempMute;
+                    MicMuteChanged?.Invoke(wantTempMute);
+                }
+                if (!input.MuteButton) _muteUsedInChord = false;
+                break;
+
+            case MicButtonMode.PushToTalkKey:
+                // Hold virtual Push-to-Talk key (e.g. F13 / V / T / RightCtrl) while Mute button is held!
+                bool wantKeyDown = input.MuteButton && !muteChordBusy;
+                if (wantKeyDown && !_pttKeyHeld)
+                {
+                    _heldPttKey = settings.PushToTalkKey;
+                    _actions.SetPushToTalkKey(_heldPttKey, true);
+                    _pttKeyHeld = true;
+                    _isMicMuted = false;
+                    MicMuteChanged?.Invoke(false);
+                }
+                else if (!wantKeyDown && _pttKeyHeld)
+                {
+                    ReleasePttIfHeld();
+                    _isMicMuted = true;
+                    MicMuteChanged?.Invoke(true);
+                }
+                if (!input.MuteButton) _muteUsedInChord = false;
+                break;
+
+            default:
+                ReleasePttIfHeld();
+                if (!input.MuteButton) _muteUsedInChord = false;
+                break;
+        }
+
+        _prevMute = input.MuteButton;
+    }
+
+    private void ReleasePttIfHeld()
+    {
+        if (_pttKeyHeld)
+        {
+            _actions.SetPushToTalkKey(_heldPttKey, false);
+            _pttKeyHeld = false;
         }
     }
 }
