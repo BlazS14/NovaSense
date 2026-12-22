@@ -109,13 +109,12 @@ public sealed record DualSenseInputState
 
         byte batByte = report[p + 52];
         int rawLevel = batByte & 0x0F;            // 0..10 capacity bucket
-        int chargeStatus = (batByte >> 4) & 0x0F; // 4-bit enum: 0=discharging, 1=charging, 2=full/charge-hold, A/B=fault
+        int chargeStatus = (batByte >> 4) & 0x0F; // 4-bit enum: 0=discharging, 1=charging, 2=full, A/B=fault
         bool isCharging = chargeStatus == 0x1;
-        // Sony's PMIC signals status 0x2 (POWER_SUPPLY_STATUS_FULL in Linux hid-playstation & SDL) once charging
-        // finishes — on many DualSense revisions/cells the raw bucket tops out at 8 (0x28), never reaching 9/10.
-        // Treat status 0x2 at rawLevel >= 8 as genuine 100% Full, while lower levels (e.g. 0x27) stay PLUGGED IN.
-        bool isFull = chargeStatus == 0x2 && rawLevel >= 8;
-        bool isPluggedInHold = chargeStatus == 0x2 && rawLevel < 8;
+        // Official Linux hid-playstation & SDL3 spec: status 0x2 means the DualSense PMIC has finished charging (100% Full),
+        // even when the raw voltage bucket sits at 7 or 8 on aged/warm cells (0x27, 0x28, 0x2A).
+        bool isFull = chargeStatus == 0x2;
+        bool isPluggedInHold = false;
         bool isChargeFault = chargeStatus is 0xA or 0xB;
         int percent = isFull || rawLevel >= 10
             ? 100

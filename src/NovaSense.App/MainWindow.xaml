@@ -226,22 +226,24 @@
                         <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="195" />
+                                    <ColumnDefinition Width="210" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="165" />
                                 </Grid.ColumnDefinitions>
 
                                 <!-- Battery Column -->
-                                <StackPanel Grid.Column="0" Margin="0,0,20,0">
+                                <StackPanel Grid.Column="0" Margin="0,0,18,0" VerticalAlignment="Center">
                                     <TextBlock Text="BATTERY TELEMETRY" Style="{StaticResource MicroLabel}" />
-                                    <StackPanel Orientation="Horizontal" Margin="0,4,0,2">
-                                        <TextBlock x:Name="BatteryPercentText" Text="--%" FontSize="40" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" />
-                                        <StackPanel VerticalAlignment="Bottom" Margin="8,0,0,7">
-                                            <TextBlock x:Name="BatteryStateText" Text="" FontSize="11" FontWeight="Bold" Foreground="{StaticResource GreenBrush}" />
-                                            <TextBlock x:Name="BatteryEtaText" Text="" FontSize="11" Foreground="{StaticResource TextSecondary}" />
-                                        </StackPanel>
-                                    </StackPanel>
+                                    <Grid Margin="0,4,0,2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" x:Name="BatteryPercentText" Text="--%" FontSize="38" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" LineHeight="42" />
+                                        <TextBlock Grid.Column="1" x:Name="BatteryStateText" Text="" FontSize="11" FontWeight="Bold" Foreground="{StaticResource GreenBrush}" VerticalAlignment="Bottom" Margin="8,0,0,6" TextTrimming="CharacterEllipsis" />
+                                    </Grid>
                                     <ProgressBar x:Name="BatteryBar" Minimum="0" Maximum="100" Value="0" Height="8" Margin="0,4,0,0" />
+                                    <TextBlock x:Name="BatteryEtaText" Text="" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,6,0,0" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
 
                                 <!-- Controller Info & Pills -->

@@ -1131,9 +1131,9 @@ public sealed class NovaBridgeController : IDisposable
 
         private string ComputeBatteryEta(DualSenseInputState st)
         {
-            if (st.IsChargeFault) return "Check USB-C cable/charger";
-            if (st.IsBatteryFull) return "Fully Charged";
-            if (st.IsPluggedInHold) return "Plugged in (battery care hold)";
+            if (st.IsChargeFault) return "Check USB-C cable";
+            if (st.IsBatteryFull) return "Fully Charged (USB-C)";
+            if (st.IsPluggedInHold) return "Battery care hold";
             if (st.IsCharging) return "Charging via USB-C";
             if (_initialBatteryPercent > st.BatteryPercent && _initialBatteryTicks > 0)
             {
