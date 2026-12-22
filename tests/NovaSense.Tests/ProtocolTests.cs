@@ -414,4 +414,35 @@ public sealed class ProtocolTests
         Assert.NotNull(feat20);
         Assert.Equal(DualSenseDescriptors.FallbackFeature20DualSense, feat20);
     }
+
+    [Fact]
+    public void HapticsPipeline_DropsIdleSilenceSoRealImpactsPlayImmediatelyWithoutDelay()
+    {
+        var pipeline = new HapticsAudioPipeline();
+        // Feed 100ms (4800 frames) of idle silent URBs while inactive (must NOT build an 80ms zero backlog!)
+        var silentUrb = new byte[480 * 8];
+        for (int u = 0; u < 10; u++)
+            pipeline.PushInterleaved4ChPcm(silentUrb);
+
+        Assert.False(pipeline.IsAudioActive);
+
+        // Now feed a real haptic impact (1024 frames = 21.3ms)
+        var impact = new byte[1024 * 8];
+        for (int i = 0; i < 1024; i++)
+        {
+            short v = 24000;
+            BitConverter.TryWriteBytes(impact.AsSpan(i * 8 + 4, 2), v);
+            BitConverter.TryWriteBytes(impact.AsSpan(i * 8 + 6, 2), v);
+        }
+        pipeline.PushInterleaved4ChPcm(impact);
+        Assert.True(pipeline.IsAudioActive);
+
+        // The VERY FIRST dequeued block must contain the real impact immediately (not stale zeros!)
+        var hap128 = new sbyte[128];
+        var opus1 = new byte[200];
+        var opus2 = new byte[200];
+        Assert.True(pipeline.TryDequeueTwoBlockPacket(false, hap128, opus1, opus2, out _));
+        Assert.True(hap128[0] > 50, $"Expected immediate impact sample > 50, got {hap128[0]}");
+        Assert.True(hap128[1] > 50, $"Expected immediate impact sample > 50, got {hap128[1]}");
+    }
 }

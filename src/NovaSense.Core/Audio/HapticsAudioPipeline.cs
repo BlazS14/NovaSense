@@ -83,7 +83,9 @@ public sealed class HapticsAudioPipeline
     }
 
     public bool IsAudioActive =>
-        Environment.TickCount64 - Interlocked.Read(ref _lastAudioTicks) < 280;
+        Environment.TickCount64 - Interlocked.Read(ref _lastAudioTicks) < 600;
+
+    public bool HasLegacyRumble => _rumbleHeavy > 0 || _rumbleLight > 0;
 
     /// <summary>
     /// True while a game is actively streaming native 4-channel USB DualSense haptics/speaker audio
@@ -113,6 +115,46 @@ public sealed class HapticsAudioPipeline
         bool anySpk = false;
         int maxSpkL = 0, maxSpkR = 0, maxHapL = 0, maxHapR = 0;
 
+        // Fast pre-scan: while audio is idle, do NOT fill the ring buffer with 80ms of dead zeros
+        // from silent Windows usbaudio.sys URBs (otherwise real impacts get queued behind 80ms of stale silence!).
+        for (int i = 0; i < frames; i++)
+        {
+            int off = i * 8;
+            short spkL = BitConverter.ToInt16(pcmBytes.Slice(off, 2));
+            short spkR = BitConverter.ToInt16(pcmBytes.Slice(off + 2, 2));
+            short hapL = BitConverter.ToInt16(pcmBytes.Slice(off + 4, 2));
+            short hapR = BitConverter.ToInt16(pcmBytes.Slice(off + 6, 2));
+
+            if (spkL != 0 || spkR != 0) anySpk = true;
+            if (hapL != 0 || hapR != 0) anyHap = true;
+
+            int aSL = Math.Abs((int)spkL);
+            int aSR = Math.Abs((int)spkR);
+            int aHL = Math.Abs((int)hapL);
+            int aHR = Math.Abs((int)hapR);
+            if (aSL > maxSpkL) maxSpkL = aSL;
+            if (aSR > maxSpkR) maxSpkR = aSR;
+            if (aHL > maxHapL) maxHapL = aHL;
+            if (aHR > maxHapR) maxHapR = aHR;
+        }
+
+        if (!anyHap && !anySpk && !IsAudioActive)
+        {
+            lock (_lock)
+            {
+                _hapCount = 0;
+                _hapRead = _hapWrite;
+                _spkCount = 0;
+                _spkRead = _spkWrite;
+                _opusAccumFrames = 0;
+            }
+            _spkPeakL *= 0.5f;
+            _spkPeakR *= 0.5f;
+            _hapPeakL *= 0.5f;
+            _hapPeakR *= 0.5f;
+            return;
+        }
+
         lock (_lock)
         {
             for (int i = 0; i < frames; i++)
@@ -122,18 +164,6 @@ public sealed class HapticsAudioPipeline
                 short spkR = BitConverter.ToInt16(pcmBytes.Slice(off + 2, 2));
                 short hapL = BitConverter.ToInt16(pcmBytes.Slice(off + 4, 2));
                 short hapR = BitConverter.ToInt16(pcmBytes.Slice(off + 6, 2));
-
-                if (spkL != 0 || spkR != 0) anySpk = true;
-                if (hapL != 0 || hapR != 0) anyHap = true;
-
-                int aSL = Math.Abs((int)spkL);
-                int aSR = Math.Abs((int)spkR);
-                int aHL = Math.Abs((int)hapL);
-                int aHR = Math.Abs((int)hapR);
-                if (aSL > maxSpkL) maxSpkL = aSL;
-                if (aSR > maxSpkR) maxSpkR = aSR;
-                if (aHL > maxHapL) maxHapL = aHL;
-                if (aHR > maxHapR) maxHapR = aHR;
 
                 PushSample(_spkRing, ref _spkWrite, ref _spkRead, ref _spkCount, spkL, spkR);
                 PushSample(_hapRing, ref _hapWrite, ref _hapRead, ref _hapCount, hapL, hapR);
@@ -259,10 +289,10 @@ public sealed class HapticsAudioPipeline
         {
             // When streaming real USB audio (and not generating synth/test pulses), wait until a full
             // 1024-frame (21.33 ms) block has buffered instead of draining half a block and padding silence!
-            // If the game paused sending audio for > 28 ms, flush any remaining tail frames cleanly.
+            // If the game sent a short burst (e.g. a single 10ms tap URB) and paused > 16 ms, flush immediately.
             if (active && !needSynth && !testActive)
             {
-                bool tailFlush = (now - Interlocked.Read(ref _lastPushTicks)) >= 28;
+                bool tailFlush = (now - Interlocked.Read(ref _lastPushTicks)) >= 16;
                 if (_hapCount < FramesPerTwoBlock && _spkCount < FramesPerTwoBlock)
                 {
                     if (!tailFlush || (_hapCount == 0 && _spkCount == 0))

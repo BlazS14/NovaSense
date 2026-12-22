@@ -749,8 +749,11 @@ public sealed class NovaBridgeController : IDisposable
         private bool _lowBatteryWarned;
         private bool _loggedFirstGameReport;
         private bool _loggedFirstIsoAudio;
+        private bool _loggedFirstStrongHap;
         private bool _loggedFirstLegacyRumble;
         private bool _wasNovaSenseForeground;
+        private bool _wasHapticsStreaming;
+        private bool _wasSpeakerActive;
         private UsbIpServer? _usbServer;
         private volatile ushort _activeVirtualPid;
         private volatile bool _isSpoofingEdge;
@@ -931,7 +934,9 @@ public sealed class NovaBridgeController : IDisposable
                         Array.Copy(raw, 1, _lastGameUsbPayload47, 0, copyBytes);
                         f0 = _lastGameUsbPayload47[0];
                         f1 = _lastGameUsbPayload47[1];
-                        if ((f0 & 0x03) != 0)
+                        byte f2 = _lastGameUsbPayload47[38];
+                        // Support BOTH legacy rumble (flags0 & 0x03) AND Sony DualSense Rumble Emulation v2 (flags2 & 0x04)!
+                        if ((f0 & 0x03) != 0 || (f2 & 0x04) != 0)
                         {
                             byte heavy = _lastGameUsbPayload47[3];
                             byte light = _lastGameUsbPayload47[2];
@@ -939,7 +944,7 @@ public sealed class NovaBridgeController : IDisposable
                             if (!_loggedFirstLegacyRumble && (heavy > 0 || light > 0))
                             {
                                 _loggedFirstLegacyRumble = true;
-                                NovaLog.Info($"[P{SlotIndex + 1}] Received first legacy USB rumble (heavy={heavy}, light={light}, flags0=0x{f0:X2}, flags2=0x{_lastGameUsbPayload47[38]:X2}).");
+                                NovaLog.Info($"[P{SlotIndex + 1}] Received first game USB rumble (heavy={heavy}, light={light}, flags0=0x{f0:X2}, flags2=0x{f2:X2}).");
                             }
                         }
                         _lightbar.ObserveGameOutputReport(_lastGameUsbPayload47);
@@ -964,6 +969,11 @@ public sealed class NovaBridgeController : IDisposable
                     {
                         _loggedFirstIsoAudio = true;
                         NovaLog.Info($"[P{SlotIndex + 1}] First USB 4ch HD haptics/speaker stream active ({len}B/URB, hapPeak={_audio.HapticsPeakLeft:0.00}/{_audio.HapticsPeakRight:0.00}, spkPeak={_audio.SpeakerPeakLeft:0.00}/{_audio.SpeakerPeakRight:0.00}).");
+                    }
+                    else if (!_loggedFirstStrongHap && (_audio.HapticsPeakLeft >= 0.05f || _audio.HapticsPeakRight >= 0.05f || _audio.SpeakerPeakLeft >= 0.05f || _audio.SpeakerPeakRight >= 0.05f))
+                    {
+                        _loggedFirstStrongHap = true;
+                        NovaLog.Info($"[P{SlotIndex + 1}] Strong USB 4ch haptics/speaker detected (hapPeak={_audio.HapticsPeakLeft:0.00}/{_audio.HapticsPeakRight:0.00}, spkPeak={_audio.SpeakerPeakLeft:0.00}/{_audio.SpeakerPeakRight:0.00}).");
                     }
                 }
             };
@@ -1075,10 +1085,20 @@ public sealed class NovaBridgeController : IDisposable
                     var (allowHd, allowSpk, preferCompact33) = ResolveAudioMode(eff.MultiPadAudioPolicy, SlotIndex, padCount);
 
                     bool hdEnabled = eff.EnableAudioHaptics && allowHd;
-                    bool hapticsStreaming = hdEnabled && (_audio.IsAudioActive || _audio.IsTestPulseActive);
+                    bool vigemRumble = _vigem.IsActive && eff.EnableRumbleSynth && _audio.HasLegacyRumble;
+                    bool hapticsStreaming = hdEnabled && (_audio.IsAudioActive || _audio.IsTestPulseActive || vigemRumble);
                     bool speakerActive = hdEnabled && allowSpk && _audio.IsSpeakerActive;
                     bool useCompact33 = preferCompact33 && !speakerActive;
                     _usingCompact33 = useCompact33;
+
+                    // Immediately push a 0x31 state report whenever haptics/speaker transitions ON or OFF so the
+                    // DualSense voice-coil DSP unmutes BEFORE the very first 0x39 packet (zero 450 ms blind window)!
+                    if (hapticsStreaming != _wasHapticsStreaming || speakerActive != _wasSpeakerActive)
+                    {
+                        _wasHapticsStreaming = hapticsStreaming;
+                        _wasSpeakerActive = speakerActive;
+                        _stateDirty = true;
+                    }
 
                     // Don't let a backgrounded game hijack your lightbar color or triggers while you're in NovaSense,
                     // Desktop, Browsers, Discord, or other desktop apps — yield automatically when focused in-game!
@@ -1146,7 +1166,7 @@ public sealed class NovaBridgeController : IDisposable
                         _bt.WriteReport(pkt31);
                     }
 
-                    if (hdEnabled &&
+                    if (hapticsStreaming &&
                         _audio.TryDequeueTwoBlockPacket(eff.EnableRumbleSynth, haptics128, opus1, opus2, out bool hasOpus, (float)eff.HapticsGain))
                     {
                         var snapState = Volatile.Read(ref _latestState);

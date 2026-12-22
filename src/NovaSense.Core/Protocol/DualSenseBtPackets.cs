@@ -88,14 +88,11 @@ public static class DualSenseBtPackets
         usbPayload47[..copyLen].CopyTo(pkt.AsSpan(3));
 
         // Ensure payload offsets match DualSense state struct starting at pkt[3]:
-        if (hapticsStreaming || unlockLightbarSetup)
-        {
-            // Explicitly ensure DualSense Bluetooth firmware keeps full 100% actuator power (0 dB attenuation),
-            // enables the hardware haptics LPF, and never leaves haptics/audio muted in power_save_control!
-            pkt[3 + 1] |= 0x62; // valid_flag1: POWER_SAVE_CONTROL (0x02) | HAPTICS_LPF (0x20) | VIBRATION_ATTENUATION (0x40)
-            pkt[3 + 9] &= unchecked((byte)~0x8C); // Clear HAPTICS(0x04) | AUDIO(0x08) | HAPTICS_MUTE(0x80)
-            pkt[3 + 36] = 0x00; // reduce_motor_power: 0 = full 100% rumble/haptics & trigger strength
-        }
+        // Always keep full 100% actuator power (0 dB attenuation), hardware haptics LPF enabled,
+        // and haptics/audio unmuted so Bluetooth firmware never silently dampens impacts!
+        pkt[3 + 1] |= 0x62; // valid_flag1: POWER_SAVE_CONTROL (0x02) | HAPTICS_LPF (0x20) | VIBRATION_ATTENUATION (0x40)
+        pkt[3 + 9] &= unchecked((byte)~0x8C); // Clear HAPTICS(0x04) | AUDIO(0x08) | HAPTICS_MUTE(0x80)
+        pkt[3 + 36] = 0x00; // reduce_motor_power: 0 = full 100% rumble/haptics & trigger strength
 
         if (hapticsStreaming)
         {
