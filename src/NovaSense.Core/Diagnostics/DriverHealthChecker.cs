@@ -10,18 +10,40 @@ public sealed record DriverHealthReport(
     string UsbIpDetails,
     bool HidHideInstalled,
     string HidHideDetails,
-    string DotNetVersion);
+    string DotNetVersion,
+    bool NeedsReboot = false)
+{
+    public bool AllInstalled => UsbIpInstalled && HidHideInstalled;
+    public bool AllReady => UsbIpInstalled && HidHideInstalled && !NeedsReboot;
+
+    public string MissingSummary
+    {
+        get
+        {
+            if (AllInstalled) return string.Empty;
+            if (!UsbIpInstalled && !HidHideInstalled) return "usbip-win2 and Nefarius HidHide";
+            return !UsbIpInstalled ? "usbip-win2" : "Nefarius HidHide";
+        }
+    }
+}
 
 /// <summary>
 /// Checks required Windows kernel driver status (usbip-win2 &amp; HidHide) and runtime health.
 /// </summary>
 public static class DriverHealthChecker
 {
+    public const string UsbipDriverSysPath = @"C:\Windows\System32\drivers\usbip2_ude.sys";
+    public const string HidHideCliPath = @"C:\Program Files\Nefarius Software Solutions\HidHide\x64\HidHideCLI.exe";
+    public const string HidHideSysPath = @"C:\Windows\System32\drivers\HidHide.sys";
+
     public static DriverHealthReport Check()
     {
-        bool usbipOk = File.Exists(UsbIpServer.UsbipExePath);
-        string usbipDetail = "Not installed (run setup-drivers.ps1)";
-        if (usbipOk)
+        bool usbipExeExists = File.Exists(UsbIpServer.UsbipExePath);
+        bool usbipSysExists = File.Exists(UsbipDriverSysPath);
+        bool usbipOk = usbipExeExists || usbipSysExists;
+        string usbipDetail = "Not installed";
+
+        if (usbipExeExists)
         {
             try
             {
@@ -34,9 +56,15 @@ public static class DriverHealthChecker
                 usbipDetail = "Ready";
             }
         }
+        else if (usbipSysExists)
+        {
+            usbipDetail = "Driver installed";
+        }
 
         bool hidHideOk = false;
-        string hidHideDetail = "Not installed (run setup-drivers.ps1)";
+        bool needsReboot = false;
+        string hidHideDetail = "Not installed";
+
         using (var h = Win32Hid.CreateFileW(
             @"\\.\HidHide",
             Win32Hid.GENERIC_READ,
@@ -57,7 +85,13 @@ public static class DriverHealthChecker
                 if (err == 5)
                 {
                     hidHideOk = true;
-                    hidHideDetail = "Installed (in use by another process)";
+                    hidHideDetail = "Active (in use)";
+                }
+                else if (File.Exists(HidHideSysPath) || File.Exists(HidHideCliPath))
+                {
+                    hidHideOk = true;
+                    needsReboot = true;
+                    hidHideDetail = "Installed — restart Windows to activate";
                 }
             }
         }
@@ -67,6 +101,7 @@ public static class DriverHealthChecker
             usbipDetail,
             hidHideOk,
             hidHideDetail,
-            Environment.Version.ToString());
+            Environment.Version.ToString(),
+            needsReboot);
     }
 }

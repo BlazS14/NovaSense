@@ -116,6 +116,40 @@
 
                     <!-- ==================== PAGE 1: OVERVIEW ==================== -->
                     <StackPanel x:Name="PageOverview" Visibility="Visible">
+                        <!-- Missing / Pending Reboot Driver Banner -->
+                        <Border x:Name="MissingDriversBanner"
+                                Visibility="Collapsed"
+                                Background="#261B15"
+                                BorderBrush="#7A4C22"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="16,12"
+                                Margin="0,0,0,14">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,14,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="MissingDriversTitleText"
+                                               Text="Required Windows Drivers Missing"
+                                               FontSize="13.5" FontWeight="SemiBold"
+                                               Foreground="#FCD34D" />
+                                    <TextBlock x:Name="MissingDriversDescText"
+                                               Text="NovaSense needs usbip-win2 and Nefarius HidHide to emulate a wired USB DualSense wirelessly."
+                                               FontSize="12" Foreground="#E5D5B5"
+                                               TextWrapping="Wrap" Margin="0,2,0,0" />
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        x:Name="BannerInstallDriversBtn"
+                                        Style="{StaticResource PrimaryButton}"
+                                        Content="Auto-Install Drivers"
+                                        Click="OnRunDriverSetupClick"
+                                        VerticalAlignment="Center"
+                                        Padding="14,7" />
+                            </Grid>
+                        </Border>
+
                         <!-- Hero Controller Card -->
                         <Border Style="{StaticResource CardStyle}" Margin="0,0,0,16">
                             <Grid>
@@ -894,7 +928,7 @@
                                         <TextBlock x:Name="DotNetHealthText" Text=".NET Runtime: Ready" FontSize="12.5" />
                                     </StackPanel>
                                     <WrapPanel>
-                                        <Button Style="{StaticResource PrimaryButton}" Content="Run Driver Setup Script" Click="OnRunDriverSetupClick" Margin="0,0,8,6" />
+                                        <Button Style="{StaticResource PrimaryButton}" Content="Auto-Install Drivers" Click="OnRunDriverSetupClick" Margin="0,0,8,6" />
                                         <Button Content="Re-Check" Click="OnRecheckDriversClick" Margin="0,0,8,6" />
                                         <Button Content="Open Logs" Click="OnOpenLogsClick" Margin="0,0,0,6" />
                                     </WrapPanel>

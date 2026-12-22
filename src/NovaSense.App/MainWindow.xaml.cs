@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     private readonly NovaBridgeController _bridge;
     private bool _loading;
     private bool _allowClose;
+    private bool _driverPromptChecked;
     private readonly StringBuilder _logBuilder = new();
     private readonly Ellipse[] _ledDots;
 
@@ -42,6 +43,7 @@ public partial class MainWindow : Window
             var hwnd = new WindowInteropHelper(this).Handle;
             Win32Hid.EnableDarkTitleBar(hwnd);
         };
+        ContentRendered += (_, _) => CheckAndPromptMissingDriversOnFirstShow();
 
         LightModeCombo.ItemsSource = Enum.GetValues<LightbarMode>();
         PlayerLedCombo.ItemsSource = Enum.GetValues<PlayerLedMode>();
@@ -500,9 +502,77 @@ public partial class MainWindow : Window
         var report = DriverHealthChecker.Check();
         UsbIpHealthDot.Fill = new SolidColorBrush(report.UsbIpInstalled ? Color.FromRgb(52, 211, 153) : Color.FromRgb(251, 113, 133));
         UsbIpHealthText.Text = $"usbip-win2: {report.UsbIpDetails}";
-        HidHideHealthDot.Fill = new SolidColorBrush(report.HidHideInstalled ? Color.FromRgb(52, 211, 153) : Color.FromRgb(251, 113, 133));
+        HidHideHealthDot.Fill = new SolidColorBrush(
+            report.HidHideInstalled && !report.NeedsReboot ? Color.FromRgb(52, 211, 153)
+            : report.HidHideInstalled ? Color.FromRgb(251, 191, 36)
+            : Color.FromRgb(251, 113, 133));
         HidHideHealthText.Text = $"HidHide: {report.HidHideDetails}";
         DotNetHealthText.Text = $".NET Runtime: {report.DotNetVersion}";
+
+        if (MissingDriversBanner != null)
+        {
+            if (!report.AllInstalled)
+            {
+                MissingDriversBanner.Visibility = Visibility.Visible;
+                MissingDriversTitleText.Text = $"Required Drivers Missing ({report.MissingSummary})";
+                MissingDriversDescText.Text = "Wireless USB HD haptics & adaptive triggers require usbip-win2 and Nefarius HidHide. Click Auto-Install to fetch the official signed installers automatically.";
+                BannerInstallDriversBtn.Content = "Auto-Install Drivers";
+            }
+            else if (report.NeedsReboot)
+            {
+                MissingDriversBanner.Visibility = Visibility.Visible;
+                MissingDriversTitleText.Text = "Restart Windows Once to Finish Driver Setup";
+                MissingDriversDescText.Text = "Drivers are installed on disk, but Windows needs a single reboot to activate the HidHide kernel driver.";
+                BannerInstallDriversBtn.Content = "Driver Setup…";
+            }
+            else
+            {
+                MissingDriversBanner.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    private void CheckAndPromptMissingDriversOnFirstShow()
+    {
+        if (_driverPromptChecked) return;
+        _driverPromptChecked = true;
+
+        var report = DriverHealthChecker.Check();
+        RefreshDriverHealth();
+
+        if (!report.AllInstalled && !_bridge.Settings.SkipDriverSetupPrompt)
+        {
+            OpenDriverSetupDialog(forceReinstall: false);
+        }
+    }
+
+    private void OpenDriverSetupDialog(bool forceReinstall)
+    {
+        var dlg = new DriverSetupWindow(autoStartInstall: false, forceReinstall: forceReinstall, settings: _bridge.Settings)
+        {
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        dlg.ShowDialog();
+        RefreshDriverHealth();
+
+        var elevatedProc = dlg.LaunchedElevatedProcess;
+        if (elevatedProc != null)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await elevatedProc.WaitForExitAsync().ConfigureAwait(false);
+                }
+                catch { }
+                finally
+                {
+                    elevatedProc.Dispose();
+                    _ = Dispatcher.BeginInvoke(RefreshDriverHealth);
+                }
+            });
+        }
     }
 
     // ==================== EVENT HANDLERS ====================
@@ -1066,35 +1136,7 @@ public partial class MainWindow : Window
 
     private void OnRunDriverSetupClick(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            string baseDir = AppContext.BaseDirectory;
-            string[] candidates =
-            [
-                System.IO.Path.Combine(baseDir, "setup-drivers.ps1"),
-                System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, "..", "..", "setup-drivers.ps1")),
-                System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, "..", "..", "..", "..", "..", "setup-drivers.ps1"))
-            ];
-            string? script = candidates.FirstOrDefault(File.Exists);
-            if (script == null)
-            {
-                System.Windows.MessageBox.Show(
-                    "Could not locate setup-drivers.ps1 next to NovaSense.exe or in the project root.",
-                    "NovaSense Driver Setup", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
-            }
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                Arguments = $"-NoExit -ExecutionPolicy Bypass -File \"{script}\"",
-                UseShellExecute = true,
-                Verb = "runas"
-            });
-        }
-        catch (Exception ex)
-        {
-            NovaLog.Warn($"Driver setup launch cancelled or failed: {ex.Message}");
-        }
+        OpenDriverSetupDialog(forceReinstall: false);
     }
 
     private void OnOpenLogsClick(object sender, RoutedEventArgs e)

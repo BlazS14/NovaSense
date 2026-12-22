@@ -32,6 +32,15 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        if (e.Args.Any(a => string.Equals(a, "--install-drivers", StringComparison.OrdinalIgnoreCase)))
+        {
+            bool force = e.Args.Any(a => string.Equals(a, "--force", StringComparison.OrdinalIgnoreCase));
+            var setupWin = new DriverSetupWindow(autoStartInstall: true, forceReinstall: force, settings: null);
+            setupWin.Closed += (_, _) => Shutdown(setupWin.InstallSucceeded ? 0 : 1);
+            setupWin.Show();
+            return;
+        }
+
         _mutex = new Mutex(true, MutexName, out bool isFirst);
         if (!isFirst)
         {

@@ -166,6 +166,7 @@ public sealed class NovaSettings
     public int LowBatteryThresholdPercent { get; set; } = 20;
     public bool AutoStartWithWindows { get; set; } = false;
     public bool StartMinimizedToTray { get; set; } = false;
+    public bool SkipDriverSetupPrompt { get; set; } = false;
 
     // Lightbar Studio
     public LightbarMode LightbarMode { get; set; } = LightbarMode.BatteryGradient;

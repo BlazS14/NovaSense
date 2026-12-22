@@ -338,4 +338,46 @@ public sealed class FeatureEnginesTests
         Assert.True(loud.B > quiet.B);
         Assert.Equal((byte)0x15, loud.PlayerLedMask); // Player 3 pattern
     }
+
+    [Fact]
+    public void DriverAutoInstaller_SelectsOfficialX64ExeAndMsiAssetsCorrectly()
+    {
+        // Real vadimgrn/usbip-win2 v.0.9.8.1 assets (arm64 + x64 .exe)
+        var usbipAsset = NovaSense.Core.Diagnostics.DriverAutoInstaller.SelectX64InstallerAsset(
+            "v.0.9.8.1",
+            [
+                ("USBip-0.9.8.1-arm64.exe", "https://example.invalid/USBip-0.9.8.1-arm64.exe"),
+                ("USBip-0.9.8.1-x64.exe", "https://example.invalid/USBip-0.9.8.1-x64.exe")
+            ]);
+        Assert.NotNull(usbipAsset);
+        Assert.Equal("USBip-0.9.8.1-x64.exe", usbipAsset!.Name);
+
+        // Real nefarius/HidHide v1.5.230.0 asset
+        var hidHideAsset = NovaSense.Core.Diagnostics.DriverAutoInstaller.SelectX64InstallerAsset(
+            "v1.5.230.0",
+            [
+                ("HidHide_1.5.230_x64.exe.sha256", "https://example.invalid/sha"),
+                ("HidHide_1.5.230_x64.exe", "https://example.invalid/HidHide_1.5.230_x64.exe")
+            ]);
+        Assert.NotNull(hidHideAsset);
+        Assert.Equal("HidHide_1.5.230_x64.exe", hidHideAsset!.Name);
+
+        // Fallback to .msi if a release only ships MSI
+        var msiAsset = NovaSense.Core.Diagnostics.DriverAutoInstaller.SelectX64InstallerAsset(
+            "v0.9.7",
+            [
+                ("usbip-win2-0.9.7-arm64.msi", "https://example.invalid/arm64.msi"),
+                ("usbip-win2-0.9.7-x64.msi", "https://example.invalid/x64.msi")
+            ]);
+        Assert.NotNull(msiAsset);
+        Assert.Equal("usbip-win2-0.9.7-x64.msi", msiAsset!.Name);
+
+        // DriverHealthReport summary helpers
+        var missingUsbip = new NovaSense.Core.Diagnostics.DriverHealthReport(false, "Not installed", true, "Active", "8.0");
+        Assert.False(missingUsbip.AllInstalled);
+        Assert.Equal("usbip-win2", missingUsbip.MissingSummary);
+
+        var missingBoth = new NovaSense.Core.Diagnostics.DriverHealthReport(false, "Not installed", false, "Not installed", "8.0");
+        Assert.Equal("usbip-win2 and Nefarius HidHide", missingBoth.MissingSummary);
+    }
 }
