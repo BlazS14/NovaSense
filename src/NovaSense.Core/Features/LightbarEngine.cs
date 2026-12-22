@@ -2,7 +2,13 @@ using NovaSense.Core.Config;
 
 namespace NovaSense.Core.Features;
 
-public readonly record struct LightOutput(byte R, byte G, byte B, byte PlayerLedMask, bool OverrideGame);
+public readonly record struct LightOutput(
+    byte R,
+    byte G,
+    byte B,
+    byte PlayerLedMask,
+    bool OverrideGame,
+    byte PlayerLedBrightness = 0); // 0=High, 1=Medium, 2=Low (hardware dimmer)
 
 /// <summary>
 /// Computes DualSense lightbar RGB and 5-LED player indicator state with smooth animations,
@@ -96,6 +102,7 @@ public sealed class LightbarEngine
         byte computedLeds = ComputePlayerLeds(settings.PlayerLedMode, batteryPercent, playerSlotIndex);
 
         byte finalPlayerLeds = computedLeds;
+        bool yieldedPlayerLeds = false;
         bool yieldColor = false;
         byte gameR = 0, gameG = 0, gameB = 0;
 
@@ -104,11 +111,12 @@ public sealed class LightbarEngine
             if (!forcePreview && settings.YieldToGamePlayerLeds && _gameSetPlayer && (now - _lastGamePlayerTicks) < 15000)
             {
                 finalPlayerLeds = _gamePlayerLed;
+                yieldedPlayerLeds = true;
             }
 
             if (now < _flashUntilTicks)
             {
-                return new LightOutput(_flashR, _flashG, _flashB, finalPlayerLeds, true);
+                return new LightOutput(_flashR, _flashG, _flashB, finalPlayerLeds, true, 0);
             }
 
             // Independent RGB lightbar yield (does not force-yield the 5-LED segment!)
@@ -121,9 +129,15 @@ public sealed class LightbarEngine
             }
         }
 
+        // Smooth hardware-faded breathing for the 5-LED Battery Bar while actively charging:
+        // Steps calmly across DualSense's built-in High(0) -> Med(1) -> Low(2) -> Med(1) dimmer every 800ms (3.2s cycle).
+        byte playerLedBrightness = (!yieldedPlayerLeds && settings.PlayerLedMode == PlayerLedMode.BatteryBar && isCharging)
+            ? ComputeChargingPlayerLedBrightness(t)
+            : (byte)0;
+
         if (yieldColor)
         {
-            return new LightOutput(gameR, gameG, gameB, finalPlayerLeds, false);
+            return new LightOutput(gameR, gameG, gameB, finalPlayerLeds, false, playerLedBrightness);
         }
 
         double brightness = Math.Clamp(settings.LightbarBrightness / 100.0, 0.0, 1.0);
@@ -156,9 +170,9 @@ public sealed class LightbarEngine
                 double hue = isCharging ? 185.0 - norm * 45.0 : norm * 130.0;
                 double pulse = 1.0;
                 if (isCharging)
-                    pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.Sin(t * 2.0 * Math.PI * 0.45));
+                    pulse = 0.35 + 0.65 * (0.5 - 0.5 * Math.Cos(t * 2.0 * Math.PI * 0.30));
                 else if (batteryPercent <= 10)
-                    pulse = 0.25 + 0.75 * (0.5 + 0.5 * Math.Sin(t * 2.0 * Math.PI * 1.4));
+                    pulse = 0.25 + 0.75 * (0.5 - 0.5 * Math.Cos(t * 2.0 * Math.PI * 1.1));
                 (r, g, b) = HsvToRgb(hue, 1.0, brightness * pulse);
                 break;
             }
@@ -201,7 +215,24 @@ public sealed class LightbarEngine
                 break;
         }
 
-        return new LightOutput(r, g, b, finalPlayerLeds, true);
+        return new LightOutput(r, g, b, finalPlayerLeds, true, playerLedBrightness);
+    }
+
+    /// <summary>
+    /// Returns DualSense hardware player-LED dimmer level (0=High, 1=Medium, 2=Low)
+    /// for a calm 3.2-second breathing cycle (800 ms per step: High -> Med -> Low -> Med).
+    /// </summary>
+    public static byte ComputeChargingPlayerLedBrightness(double elapsedSeconds)
+    {
+        int phase = (int)Math.Floor((elapsedSeconds % 3.2) / 0.8);
+        if (phase < 0) phase = (phase % 4 + 4) % 4;
+        return phase switch
+        {
+            0 => 0, // High (100%)
+            1 => 1, // Medium (~55%)
+            2 => 2, // Low (~20%)
+            _ => 1  // Medium (~55%)
+        };
     }
 
     public static (byte R, byte G, byte B) GetSlotColor(int playerSlotIndex) =>

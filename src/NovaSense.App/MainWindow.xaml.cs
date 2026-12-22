@@ -280,13 +280,15 @@ public partial class MainWindow : Window
         BtBandwidthBadge.Text = $"BT: {snap.AudioBandwidthLabel}";
         MacSubtitleText.Text = snap.IsConnected ? snap.MacAddress : "";
 
-        // Lightbar & 5 Physical Player LED Preview
+        // Lightbar & 5 Physical Player LED Preview (mirrors hardware breathing dimmer when charging!)
         LightPreviewBorder.Background = new SolidColorBrush(Color.FromRgb(snap.ActiveLightR, snap.ActiveLightG, snap.ActiveLightB));
         byte ledMask = snap.IsConnected ? snap.ActivePlayerLedMask : (byte)0;
+        double ledOpacity = snap.ActivePlayerLedBrightness switch { 1 => 0.62, 2 => 0.30, _ => 1.0 };
         for (int i = 0; i < 5; i++)
         {
             bool lit = (ledMask & (1 << i)) != 0;
             _ledDots[i].Fill = new SolidColorBrush(lit ? Color.FromRgb(245, 250, 255) : Color.FromRgb(42, 50, 72));
+            _ledDots[i].Opacity = lit ? ledOpacity : 1.0;
         }
 
         // Overview Live VU & Telemetry

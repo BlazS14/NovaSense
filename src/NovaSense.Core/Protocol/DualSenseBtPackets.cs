@@ -68,7 +68,10 @@ public static class DualSenseBtPackets
         byte playerLedMask,
         bool applyCustomLights,
         bool unlockLightbarSetup = false,
-        byte? muteLedMode = null)
+        byte? muteLedMode = null,
+        byte playerLedBrightness = 0,
+        bool updatePlayerLeds = true,
+        bool updatePlayerLedBrightness = false)
     {
         var pkt = new byte[BtStateReportLength];
         pkt[0] = 0x31;
@@ -105,9 +108,15 @@ public static class DualSenseBtPackets
 
         if (applyCustomLights)
         {
-            // Flag byte 1 (pkt[4]): bit 2 (0x04) = LED color valid, bit 4 (0x10) = player LEDs valid.
+            // Flag byte 1 (pkt[4]): bit 2 (0x04) = RGB lightbar valid, bit 4 (0x10) = 5-LED player bar valid.
             // Explicitly clear bit 3 (0x08 = RESET_LEDS) so custom RGB is never reset.
-            pkt[3 + 1] = (byte)((pkt[3 + 1] & ~0x08) | 0x14);
+            // Only assert bit 4 (0x10) when the 5-LED mask actually changed — re-sending 0x10 on every 60 Hz
+            // game output report restarts DualSense's internal LED fade timer and causes visible flicker!
+            byte f1 = (byte)((pkt[3 + 1] & ~0x18) | 0x04);
+            if (updatePlayerLeds)
+                f1 |= 0x10;
+            pkt[3 + 1] = f1;
+
             if (unlockLightbarSetup)
             {
                 pkt[3 + 38] |= 0x02; // valid_flag2: LIGHTBAR_SETUP_CONTROL_ENABLE
@@ -117,7 +126,18 @@ public static class DualSenseBtPackets
             {
                 pkt[3 + 38] &= unchecked((byte)~0x02);
             }
-            pkt[3 + 42] = 0x00; // led_brightness: high
+
+            if (updatePlayerLedBrightness)
+            {
+                pkt[3 + 38] |= 0x01; // valid_flag2 bit 0: LED_BRIGHTNESS_CONTROL_ENABLE (hardware smooth dimmer)
+                pkt[3 + 42] = (byte)Math.Clamp((int)playerLedBrightness, 0, 2);
+            }
+            else
+            {
+                pkt[3 + 38] &= unchecked((byte)~0x01);
+                pkt[3 + 42] = (byte)Math.Clamp((int)playerLedBrightness, 0, 2);
+            }
+
             pkt[3 + 43] = playerLedMask;
             pkt[3 + 44] = lightR;
             pkt[3 + 45] = lightG;

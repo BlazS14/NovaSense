@@ -37,6 +37,7 @@ public sealed record ControllerSlotSnapshot
     public byte ActiveLightG { get; init; }
     public byte ActiveLightB { get; init; }
     public byte ActivePlayerLedMask { get; init; }
+    public byte ActivePlayerLedBrightness { get; init; }
     public float HapticsPeakLeft { get; init; }
     public float HapticsPeakRight { get; init; }
     public float SpeakerPeakLeft { get; init; }
@@ -75,6 +76,7 @@ public sealed record BridgeStatusSnapshot
     public byte ActiveLightG { get; init; }
     public byte ActiveLightB { get; init; }
     public byte ActivePlayerLedMask { get; init; }
+    public byte ActivePlayerLedBrightness { get; init; }
     public string StateLabel { get; init; } = "Searching for Bluetooth DualSense…";
 
     // Multi-controller & diagnostics telemetry
@@ -390,6 +392,7 @@ public sealed class NovaBridgeController : IDisposable
             ActiveLightG = primarySnap?.ActiveLightG ?? 128,
             ActiveLightB = primarySnap?.ActiveLightB ?? 255,
             ActivePlayerLedMask = primarySnap?.ActivePlayerLedMask ?? 0,
+            ActivePlayerLedBrightness = primarySnap?.ActivePlayerLedBrightness ?? 0,
             StateLabel = primarySnap == null
                 ? "Press the PS button to connect your controller over Bluetooth."
                 : primarySnap.IsUsbAttached
@@ -471,6 +474,9 @@ public sealed class NovaBridgeController : IDisposable
         private volatile byte _activeG = 128;
         private volatile byte _activeB = 255;
         private volatile byte _activePlayerLedMask;
+        private volatile byte _activePlayerLedBrightness;
+        private int _lastSentPlayerLedMask = -1;
+        private int _lastSentPlayerLedBrightness = -1;
 
         private DualSenseInputState _latestState = new() { BatteryPercent = 50 };
         private int _initialBatteryPercent = -1;
@@ -657,6 +663,9 @@ public sealed class NovaBridgeController : IDisposable
             _activeG = initialLight.G;
             _activeB = initialLight.B;
             _activePlayerLedMask = initialLight.PlayerLedMask;
+            _activePlayerLedBrightness = initialLight.PlayerLedBrightness;
+            _lastSentPlayerLedMask = initialLight.PlayerLedMask;
+            _lastSentPlayerLedBrightness = initialLight.PlayerLedBrightness;
             var (initHwR, initHwG, initHwB) = LightbarEngine.CalibrateForHardwareLed(
                 initialLight.R, initialLight.G, initialLight.B, initialLight.OverrideGame && effStart.LightbarColorCalibration);
 
@@ -669,7 +678,10 @@ public sealed class NovaBridgeController : IDisposable
                 initPayload, ref btSeq, false, false, false,
                 initHwR, initHwG, initHwB, initialLight.PlayerLedMask,
                 applyCustomLights: true, unlockLightbarSetup: true,
-                muteLedMode: _shortcuts.GetDesiredMuteLedMode(effStart)));
+                muteLedMode: _shortcuts.GetDesiredMuteLedMode(effStart),
+                playerLedBrightness: initialLight.PlayerLedBrightness,
+                updatePlayerLeds: true,
+                updatePlayerLedBrightness: true));
 
             // Staggered phase offset per controller slot (0, 4, 8, 12, 16 ms) prevents multi-pad L2CAP collisions.
             int slotPhaseOffsetMs = SlotIndex * 4;
@@ -711,9 +723,11 @@ public sealed class NovaBridgeController : IDisposable
                         _stateDirty = true;
                     }
 
+                    var curSnapForRate = Volatile.Read(ref _latestState);
                     bool animatedLight = eff.LightbarMode is LightbarMode.Breathing or LightbarMode.Rainbow
                         or LightbarMode.BatteryGradient or LightbarMode.AudioReactive;
-                    int lightInterval = eff.LightbarMode == LightbarMode.AudioReactive ? 40 : animatedLight ? 55 : 450;
+                    bool chargingLedBreath = eff.PlayerLedMode == PlayerLedMode.BatteryBar && curSnapForRate.IsCharging;
+                    int lightInterval = animatedLight ? 25 : chargingLedBreath ? 180 : 450;
 
                     if (_stateDirty || (now - lastLightPushTicks) >= lightInterval)
                     {
@@ -737,6 +751,13 @@ public sealed class NovaBridgeController : IDisposable
                         _activeG = light.G;
                         _activeB = light.B;
                         _activePlayerLedMask = light.PlayerLedMask;
+                        _activePlayerLedBrightness = light.PlayerLedBrightness;
+
+                        bool playerLedsChanged = light.PlayerLedMask != _lastSentPlayerLedMask;
+                        bool playerBrightChanged = light.PlayerLedBrightness != _lastSentPlayerLedBrightness;
+                        if (playerLedsChanged) _lastSentPlayerLedMask = light.PlayerLedMask;
+                        if (playerBrightChanged) _lastSentPlayerLedBrightness = light.PlayerLedBrightness;
+
                         var (hwR, hwG, hwB) = LightbarEngine.CalibrateForHardwareLed(
                             light.R, light.G, light.B, light.OverrideGame && eff.LightbarColorCalibration);
 
@@ -744,7 +765,10 @@ public sealed class NovaBridgeController : IDisposable
                             copy47, ref btSeq, hapticsStreaming, speakerActive, snapState.HeadphonesPlugged,
                             hwR, hwG, hwB, light.PlayerLedMask,
                             applyCustomLights: true,
-                            muteLedMode: _shortcuts.GetDesiredMuteLedMode(eff));
+                            muteLedMode: _shortcuts.GetDesiredMuteLedMode(eff),
+                            playerLedBrightness: light.PlayerLedBrightness,
+                            updatePlayerLeds: playerLedsChanged,
+                            updatePlayerLedBrightness: playerBrightChanged);
                         _bt.WriteReport(pkt31);
                     }
 
@@ -902,6 +926,7 @@ public sealed class NovaBridgeController : IDisposable
                 ActiveLightG = _activeG,
                 ActiveLightB = _activeB,
                 ActivePlayerLedMask = _activePlayerLedMask,
+                ActivePlayerLedBrightness = _activePlayerLedBrightness,
                 HapticsPeakLeft = _audio.HapticsPeakLeft,
                 HapticsPeakRight = _audio.HapticsPeakRight,
                 SpeakerPeakLeft = _audio.SpeakerPeakLeft,
