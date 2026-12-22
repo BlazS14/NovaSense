@@ -156,12 +156,13 @@ public sealed class ProtocolTests
         Assert.Equal(0x31, pkt[0]);
         Assert.Equal((byte)(3 << 4), pkt[1]);
         Assert.Equal(0x10, pkt[2]);
-        Assert.Equal(0x00, pkt[3] & 0x03);
+        Assert.Equal(0x01, pkt[3] & 0x03);     // Bit 0=1, Bit 1=0 (voice-coil audio haptics mode)
         Assert.Equal(0x00, pkt[3 + 38] & 0x04);
         Assert.Equal(0, pkt[3 + 2]);
         Assert.Equal(0, pkt[3 + 3]);
-        Assert.Equal(0x62, pkt[3 + 1] & 0x62); // Power save, haptics LPF & vibration attenuation unlocked
+        Assert.Equal(0xE2, pkt[3 + 1] & 0xE2); // Power save, haptics LPF, motor power & audio_control2 unlocked
         Assert.Equal(0x00, pkt[3 + 36]);       // reduce_motor_power = 0 (100% full actuator strength)
+        Assert.Equal(0x0A, pkt[3 + 37]);       // audio_control2 = 0x0A (haptics/speaker amp + preamp enabled)
         Assert.Equal(0x14, pkt[3 + 1] & 0x1C); // 0x04 RGB + 0x10 Player LEDs set, 0x08 reset cleared
         Assert.Equal(0x00, pkt[3 + 42]);       // LED brightness high
         Assert.Equal(0x07, pkt[3 + 43]);       // Player LEDs (bit 0x20 = 0 enables smooth hardware fade)
@@ -177,7 +178,10 @@ public sealed class ProtocolTests
         Assert.Equal((byte)(5 << 4), unlock[1]);
         Assert.Equal(0x90, unlock[2]);
         Assert.Equal(0x3F, unlock[3]);
-        Assert.Equal(0x76, unlock[5]); // 0x14 lights + 0x62 full actuator power & haptics LPF unlock
+        Assert.Equal(0xFD, unlock[4]); // valid_flag0 = 0xFD (audio/haptics routing + exit legacy rumble)
+        Assert.Equal(0xF7, unlock[5]); // valid_flag1 = 0xF7 (full audio_control2 + haptics LPF + motor power + lights)
+        Assert.Equal(0x09, unlock[11]); // audio_control = 0x09
+        Assert.Equal(0x0A, unlock[41]); // audio_control2 = 0x0A
         Assert.Equal(0x02, unlock[42]);
         Assert.Equal(0x02, unlock[45]);
         Assert.Equal(0x07, unlock[47]);
@@ -218,7 +222,7 @@ public sealed class ProtocolTests
         var pkt = DualSenseBtPackets.BuildBt39AudioReport(ref seq, ref blk, hap128, opus1, opus2, hasSpeaker, false);
         Assert.Equal(547, pkt.Length);
         Assert.Equal(0x39, pkt[0]);
-        Assert.Equal(0xFE, pkt[4]);
+        Assert.Equal(0x7F, pkt[4]); // 0x7E | speakerActive(1) = 0x7F
         Assert.Equal(0x80, pkt[5]); // Hardware-verified DualSense BT DSP unity gain (0x80)
         Assert.Equal(0x80, pkt[6]);
         Assert.Equal(0x80, pkt[7]);

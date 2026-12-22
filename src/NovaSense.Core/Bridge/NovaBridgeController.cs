@@ -761,6 +761,7 @@ public sealed class NovaBridgeController : IDisposable
         private float _diagMaxHapR;
         private float _diagMaxSpkL;
         private float _diagMaxSpkR;
+        private int _diagMaxByte;
         private long _diagWindowStartTicks;
         private UsbIpServer? _usbServer;
         private volatile ushort _activeVirtualPid;
@@ -1211,6 +1212,12 @@ public sealed class NovaBridgeController : IDisposable
                     if (hapticsStreaming &&
                         _audio.TryDequeueTwoBlockPacket(eff.EnableRumbleSynth, haptics128, opus1, opus2, out bool hasOpus, (float)eff.HapticsGain))
                     {
+                        for (int b = 0; b < 128; b++)
+                        {
+                            int av = Math.Abs((int)haptics128[b]);
+                            if (av > _diagMaxByte) _diagMaxByte = av;
+                        }
+
                         var snapState = Volatile.Read(ref _latestState);
                         bool sendSpeaker = allowSpk && hasOpus;
                         byte[] audioPkt = (!sendSpeaker && useCompact33)
@@ -1227,10 +1234,12 @@ public sealed class NovaBridgeController : IDisposable
                             int tx39 = Interlocked.Exchange(ref _diagTx39Count, 0);
                             int tx31 = Interlocked.Exchange(ref _diagTx31Count, 0);
                             float mhl = _diagMaxHapL, mhr = _diagMaxHapR, msl = _diagMaxSpkL, msr = _diagMaxSpkR;
+                            int maxB = _diagMaxByte;
                             _diagMaxHapL = _diagMaxHapR = _diagMaxSpkL = _diagMaxSpkR = 0;
+                            _diagMaxByte = 0;
                             _diagWindowStartTicks = now;
                             if (tx39 > 0)
-                                NovaLog.Info($"[P{SlotIndex + 1}] Haptics 10s stats: urbs={urbs}, tx39={tx39}, tx31={tx31}, maxHap={mhl:0.00}/{mhr:0.00}, maxSpk={msl:0.00}/{msr:0.00}");
+                                NovaLog.Info($"[P{SlotIndex + 1}] Haptics 10s stats: urbs={urbs}, tx39={tx39}, tx31={tx31}, maxHap={mhl:0.00}/{mhr:0.00}, maxByte={maxB}/127, maxSpk={msl:0.00}/{msr:0.00}");
                         }
 
                         nextSendMs += twoBlockMs;
