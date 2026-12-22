@@ -168,7 +168,7 @@ public sealed class NovaSettings
     public bool Realtime1000Hz { get; set; } = false;
     public bool EnableHidHide { get; set; } = true;
     public bool EnableAudioHaptics { get; set; } = true;
-    public double HapticsGain { get; set; } = 1.65; // 0.50..2.50 (50%..250% wireless HD haptics intensity)
+    public double HapticsGain { get; set; } = 1.00; // 0.50..2.50 (50%..250% wireless HD haptics intensity)
     public bool EnableRumbleSynth { get; set; } = true;
     public bool LowBatteryAlert { get; set; } = true;
     public int LowBatteryThresholdPercent { get; set; } = 20;

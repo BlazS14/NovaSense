@@ -176,7 +176,7 @@ public sealed class HapticsAudioPipeline
         Span<byte> opus1,
         Span<byte> opus2,
         out bool hasSpeaker,
-        float hapticsGain = 1.65f)
+        float hapticsGain = 1.00f)
     {
         hasSpeaker = false;
         haptics128[..HapticsSamplesBytes].Clear();

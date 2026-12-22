@@ -320,8 +320,8 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Text="Haptics Boost" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                        <Slider Grid.Column="1" x:Name="HapticsGainSlider" Minimum="0.50" Maximum="2.50" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="1.65" ValueChanged="OnHapticsGainChanged" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="2" x:Name="HapticsGainVal" Text="165%" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <Slider Grid.Column="1" x:Name="HapticsGainSlider" Minimum="0.50" Maximum="2.50" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="1.00" ValueChanged="OnHapticsGainChanged" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" x:Name="HapticsGainVal" Text="100%" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" />
                                         <Button Grid.Column="3" Content="Test" Click="OnTestHapticsClick" Padding="10,4" ToolTip="Send a crisp Left → Right → Both HD haptics pulse to test strength" />
                                     </Grid>
 
