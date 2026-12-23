@@ -41,11 +41,25 @@ public sealed class HapticsAudioPipeline
     private int _micWrite;
     private int _micRead;
     private int _micCount;
+    private bool _micPrimed;
     private long _lastMicPacketTicks;
     private volatile float _micPeak;
+    public string? LastMicDecodeError { get; private set; }
 
     public float MicPeak => IsMicReceiving ? _micPeak : 0f;
     public bool IsMicReceiving => Environment.TickCount64 - Interlocked.Read(ref _lastMicPacketTicks) < 350;
+
+    public void ResetMicBuffer()
+    {
+        lock (_micLock)
+        {
+            _micWrite = 0;
+            _micRead = 0;
+            _micCount = 0;
+            _micPrimed = false;
+        }
+        _micPeak = 0f;
+    }
     private long _lastAudioTicks;
     private long _lastNativeAudioTicks;
     private long _lastPushTicks;
@@ -164,21 +178,24 @@ public sealed class HapticsAudioPipeline
                         _micCount++;
                 }
 
-                // Cap mic backlog to ~60 ms (2880 samples) for crisp low-latency voice chat
-                const int maxMicBacklog = 2880;
+                // Cap mic backlog to ~80 ms (3840 samples) for crisp low-latency voice chat
+                const int maxMicBacklog = 3840;
                 while (_micCount > maxMicBacklog)
                 {
                     _micRead = (_micRead + 1) % cap;
                     _micCount--;
                 }
+                if (!_micPrimed && _micCount >= OpusChunkFrames * 2) // 20 ms jitter cushion before playout starts
+                    _micPrimed = true;
             }
 
             _micPeak = MathF.Min(1f, maxAbs / 24000f) * 0.45f + _micPeak * 0.55f;
             Interlocked.Exchange(ref _lastMicPacketTicks, Environment.TickCount64);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            LastMicDecodeError = ex.Message;
             return false;
         }
     }
@@ -196,8 +213,12 @@ public sealed class HapticsAudioPipeline
         int frames = dstStereo16.Length / 4;
         lock (_micLock)
         {
-            if (_micCount <= 0)
+            if (!_micPrimed || _micCount <= 0)
+            {
+                if (_micCount == 0 && !IsMicReceiving)
+                    _micPrimed = false;
                 return;
+            }
 
             int cap = _micRing.Length;
             int take = Math.Min(frames, _micCount);

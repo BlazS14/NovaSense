@@ -245,10 +245,10 @@ public sealed class ProtocolTests
 
         byte seq = 1;
         byte blk = 0;
-        var pkt = DualSenseBtPackets.BuildBt39AudioReport(ref seq, ref blk, hap128, opus1, opus2, hasSpeaker, false);
+        var pkt = DualSenseBtPackets.BuildBt39AudioReport(ref seq, ref blk, hap128, opus1, opus2, hasSpeaker, false, micCaptureActive: false);
         Assert.Equal(547, pkt.Length);
         Assert.Equal(0x39, pkt[0]);
-        Assert.Equal(0x7F, pkt[4]); // 0x7E | speakerActive(1) = 0x7F
+        Assert.Equal(0x7E, pkt[4]); // Bit 0 = 0 (mic duplex OFF) even while speaker plays -> zero unwanted BT mic traffic!
         Assert.Equal(0x80, pkt[5]); // Hardware-verified DualSense BT DSP unity gain (0x80)
         Assert.Equal(0x80, pkt[6]);
         Assert.Equal(0x80, pkt[7]);
@@ -258,6 +258,11 @@ public sealed class ProtocolTests
         Assert.Equal(0xD3, pkt[140]);
         Assert.Equal(200, pkt[141]);
         Assert.Equal(Crc32DualSense.Compute(Crc32DualSense.OutputSeed, pkt.AsSpan(0, 543)), BitConverter.ToUInt32(pkt, 543));
+
+        // When micCaptureActive is true (even without speaker), bit 0 MUST be 1 (0x7F) to activate 100 Hz BT Opus mic uplink!
+        var pktMic = DualSenseBtPackets.BuildBt39AudioReport(ref seq, ref blk, hap128, opus1, opus2, speakerActive: false, headphonesPlugged: false, micCaptureActive: true);
+        Assert.Equal(0x7F, pktMic[4]);
+        Assert.Equal(Crc32DualSense.Compute(Crc32DualSense.OutputSeed, pktMic.AsSpan(0, 543)), BitConverter.ToUInt32(pktMic, 543));
     }
 
     [Fact]
@@ -588,18 +593,27 @@ public sealed class ProtocolTests
     public void BluetoothMicPipeline_DecodesOpusFrameToStereo48kAndRespectsMute()
     {
         var pipeline = new HapticsAudioPipeline();
-        var enc = OpusCodecFactory.CreateEncoder(48000, 1, OpusApplication.OPUS_APPLICATION_VOIP);
-        enc.Bitrate = 56800; // ~71 bytes per 10 ms frame
+        // Match real DualSense BT hardware mic Opus format: TOC 0xD4 (CELT-only Super-Wideband 10ms stereo, 71B)!
+        var enc = OpusCodecFactory.CreateEncoder(48000, 2, OpusApplication.OPUS_APPLICATION_RESTRICTED_LOWDELAY);
+        enc.ForceMode = OpusMode.MODE_CELT_ONLY;
+        enc.Bandwidth = OpusBandwidth.OPUS_BANDWIDTH_SUPERWIDEBAND;
+        enc.UseVBR = false;
+        enc.Bitrate = 71 * 8 * 100; // 56.8 kbps CBR -> exact 71-byte frames
 
-        var mono480 = new short[480];
+        var stereo480 = new short[480 * 2];
         var opus71 = new byte[71];
         for (int frame = 0; frame < 4; frame++)
         {
             for (int i = 0; i < 480; i++)
-                mono480[i] = (short)(Math.Sin(2.0 * Math.PI * 600.0 * (frame * 480 + i) / 48000.0) * 16000);
-            int encoded = enc.Encode(mono480.AsSpan(), 480, opus71.AsSpan(), opus71.Length);
-            Assert.True(encoded > 0);
-            pipeline.PushBluetoothMicOpus(opus71.AsSpan(0, encoded));
+            {
+                short sample = (short)(Math.Sin(2.0 * Math.PI * 600.0 * (frame * 480 + i) / 48000.0) * 16000);
+                stereo480[i * 2] = sample;
+                stereo480[i * 2 + 1] = sample;
+            }
+            int encoded = enc.Encode(stereo480.AsSpan(), 480, opus71.AsSpan(), opus71.Length);
+            Assert.Equal(71, encoded);
+            Assert.Equal(0xD4, opus71[0]); // Verify exact DualSense hardware Opus TOC byte 0xD4!
+            Assert.True(pipeline.PushBluetoothMicOpus(opus71.AsSpan(0, encoded)));
         }
 
         Assert.True(pipeline.IsMicReceiving);
@@ -613,7 +627,7 @@ public sealed class ProtocolTests
         {
             short l = BitConverter.ToInt16(usbStereo, i);
             short r = BitConverter.ToInt16(usbStereo, i + 2);
-            Assert.Equal(l, r); // Mono mic duplicated cleanly to L & R stereo channels
+            Assert.Equal(l, r); // Decoded mic duplicated cleanly to L & R stereo channels
             if (l != 0) anyNonZero = true;
         }
         Assert.True(anyNonZero);
@@ -633,18 +647,25 @@ public sealed class ProtocolTests
         var micOn = DualSenseBtPackets.BuildBt31StateReport(
             empty47, ref seq, hapticsStreaming: false, speakerActive: false, headphonesPlugged: false,
             lightR: 0, lightG: 128, lightB: 255, playerLedMask: 0x04, applyCustomLights: true,
-            unlockAudioPower: true, micCaptureActive: true);
+            unlockAudioPower: true, micCaptureActive: true, micVolumePercent: 100);
         Assert.Equal(0xC0, micOn[3 + 0] & 0xC0); // MIC_VOLUME | AUDIO_CONTROL
-        Assert.Equal(0x50, micOn[3 + 6]);        // mic_volume
+        Assert.Equal(0x30, micOn[3 + 6]);        // Sony DualSense 100% hardware mic_volume = 0x30
         Assert.Equal(0x01, micOn[3 + 7] & 0x03); // internal mic array selected
-        Assert.Equal(0x08, micOn[3 + 37] & 0x08); // BT Opus mic uplink enabled
+        Assert.Equal(0x00, micOn[3 + 9] & 0x10); // MUTE_MICROPHONE cleared
+
+        var micHalf = DualSenseBtPackets.BuildBt31StateReport(
+            empty47, ref seq, hapticsStreaming: false, speakerActive: false, headphonesPlugged: true,
+            lightR: 0, lightG: 128, lightB: 255, playerLedMask: 0x04, applyCustomLights: true,
+            unlockAudioPower: true, micCaptureActive: true, micVolumePercent: 50);
+        Assert.Equal(0x18, micHalf[3 + 6]);        // 50% of 0x30 = 0x18
+        Assert.Equal(0x02, micHalf[3 + 7] & 0x03); // headset mic selected when plugged in
 
         var micOff = DualSenseBtPackets.BuildBt31StateReport(
             empty47, ref seq, hapticsStreaming: false, speakerActive: false, headphonesPlugged: false,
             lightR: 0, lightG: 128, lightB: 255, playerLedMask: 0x04, applyCustomLights: true,
             unlockAudioPower: true, micCaptureActive: false);
-        Assert.Equal(0x80, micOff[3 + 1] & 0x80); // AUDIO_CONTROL2_ENABLE asserted on transition
-        Assert.Equal(0x00, micOff[3 + 37] & 0x08); // BT Opus mic uplink explicitly disabled
+        Assert.Equal(0x00, micOff[3 + 6]);         // mic_volume zeroed
+        Assert.Equal(0x10, micOff[3 + 9] & 0x10);  // MUTE_MICROPHONE asserted on standby
     }
 
     [Fact]

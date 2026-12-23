@@ -79,7 +79,8 @@ public static class DualSenseBtPackets
         bool updatePlayerLedBrightness = false,
         bool instantPlayerLeds = false,
         bool unlockAudioPower = true,
-        bool micCaptureActive = false)
+        bool micCaptureActive = false,
+        int micVolumePercent = 100)
     {
         var pkt = new byte[BtStateReportLength];
         pkt[0] = 0x31;
@@ -131,20 +132,23 @@ public static class DualSenseBtPackets
 
         if (micCaptureActive)
         {
-            // Enable DualSense Bluetooth microphone capture (48 kHz mono Opus frames arrive on BT 0x31 with byte1 bit 0x02,
+            // Enable DualSense Bluetooth microphone capture (48 kHz Opus frames arrive on BT 0x31 with byte1 bit 0x02,
             // safely isolated from HID controller input!). Auto-selects headset mic if plugged in, else internal mic array.
+            // Sony DualSense hardware mic volume register range is 0x00..0x30 (0x30 = 100%).
+            int clampedPct = Math.Clamp(micVolumePercent, 0, 100);
+            byte hwMicVol = (byte)((clampedPct * 0x30 + 50) / 100);
             pkt[3 + 0] |= 0xC0; // valid_flag0: MIC_VOLUME (0x40) | AUDIO_CONTROL (0x80)
-            pkt[3 + 1] |= 0x82; // valid_flag1: POWER_SAVE_CONTROL (0x02) | AUDIO_CONTROL2_ENABLE (0x80)
-            pkt[3 + 6] = 0x50;  // mic_volume: strong clean gain (0x40..0x64)
+            pkt[3 + 1] |= 0x02; // valid_flag1: POWER_SAVE_CONTROL (0x02)
+            pkt[3 + 6] = hwMicVol;
             pkt[3 + 7] = (byte)((pkt[3 + 7] & ~0x03) | (headphonesPlugged ? 0x02 : 0x01)); // 0x01=internal mic, 0x02=headset mic
             pkt[3 + 9] &= unchecked((byte)~0x9C); // ensure mic (0x10), audio (0x08), haptics (0x04), mute (0x80) stay unmuted
-            pkt[3 + 37] |= 0x08; // enable Bluetooth 100 Hz Opus microphone return uplink (filtered strictly by (b1 & 0x02) != 0)
         }
         else if (unlockAudioPower)
         {
-            // Explicitly clear audio_control2 bit 0x08 when mic capture stops so BT airtime isn't spent on idle mic packets.
-            pkt[3 + 1] |= 0x80;
-            pkt[3 + 37] &= unchecked((byte)~0x08);
+            // Explicitly mute controller mic in power_save_control when mic capture is inactive so BT duplex stays off cleanly.
+            pkt[3 + 1] |= 0x02;
+            pkt[3 + 6] = 0x00;
+            pkt[3 + 9] |= 0x10; // MUTE_MICROPHONE
         }
 
         if (muteLedMode.HasValue)
@@ -203,14 +207,16 @@ public static class DualSenseBtPackets
         ref byte sequence,
         ref byte blockCounter,
         ReadOnlySpan<sbyte> haptics128,
-        byte audioGain = 0x80)
+        byte audioGain = 0x80,
+        bool micCaptureActive = false)
     {
         var pkt = new byte[BtCompactHaptics33Length];
         pkt[0] = 0x33;
         pkt[1] = (byte)((sequence++ & 0x0F) << 4);
         pkt[2] = 0x91;
         pkt[3] = 0x06;
-        pkt[4] = 0x7E; // Haptics only, speaker disabled
+        // Bit 0 (0x01) of DualSense 0x91 section mask controls Bluetooth microphone capture uplink (0x7F=ON, 0x7E=OFF)!
+        pkt[4] = micCaptureActive ? (byte)0x7F : (byte)0x7E;
         pkt[5] = audioGain;
         pkt[6] = audioGain;
         pkt[7] = audioGain;
@@ -241,14 +247,17 @@ public static class DualSenseBtPackets
         ReadOnlySpan<byte> opusFrame2,
         bool speakerActive,
         bool headphonesPlugged,
-        byte audioGain = 0x80)
+        byte audioGain = 0x80,
+        bool micCaptureActive = false)
     {
         var pkt = new byte[BtAudio39Length];
         pkt[0] = 0x39;
         pkt[1] = (byte)((sequence++ & 0x0F) << 4);
         pkt[2] = 0x91;
         pkt[3] = 0x06;
-        pkt[4] = speakerActive ? (byte)0x7F : (byte)0x7E;
+        // Bit 0 (0x01) of DualSense 0x91 section mask controls Bluetooth microphone capture uplink (0x7F=ON, 0x7E=OFF).
+        // Speaker and haptics both work cleanly with 0x7E; asserting 0x7F activates 100 Hz BT 0x31 Opus mic frames!
+        pkt[4] = micCaptureActive ? (byte)0x7F : (byte)0x7E;
         pkt[5] = audioGain;
         pkt[6] = audioGain;
         pkt[7] = audioGain;

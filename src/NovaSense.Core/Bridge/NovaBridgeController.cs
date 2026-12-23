@@ -820,6 +820,8 @@ public sealed class NovaBridgeController : IDisposable
         private bool _loggedFirstIsoAudio;
         private bool _loggedFirstStrongHap;
         private bool _loggedFirstLegacyRumble;
+        private bool _loggedFirstMicRx;
+        private bool _loggedMicDecodeFail;
         private bool _wasNovaSenseForeground;
         private bool _wasHapticsStreaming;
         private bool _wasSpeakerActive;
@@ -1194,9 +1196,12 @@ public sealed class NovaBridgeController : IDisposable
             };
             _usbServer.AudioInActiveChanged += active =>
             {
+                if (!active)
+                    _audio.ResetMicBuffer();
                 _stateDirty = true;
-                NovaLog.Info($"[P{SlotIndex + 1}] Wireless Bluetooth DualSense microphone {(active ? "activated (48 kHz Opus uplink)" : "standby")}.");
+                NovaLog.Info($"[P{SlotIndex + 1}] Wireless Bluetooth DualSense microphone {(active ? "activated (48 kHz Opus uplink, mask 0x7F)" : "standby (mask 0x7E)")}.");
             };
+            _usbServer.UacMicControlChanged += () => _stateDirty = true;
             _usbServer.StartListening(sessionCts.Token);
             if (_owner._settings.PreventDefaultAudioSteal)
                 _owner._audioGuard.SnapshotCurrentNonDualSenseDefaults();
@@ -1305,6 +1310,7 @@ public sealed class NovaBridgeController : IDisposable
 
                     // Immediately push a 0x31 state report whenever haptics/speaker/mic transitions ON or OFF so the
                     // DualSense voice-coil & mic DSP unmutes BEFORE the very first 0x39 packet (zero 450 ms blind window)!
+                    bool micStopped = _wasMicCaptureActive && !micCaptureActive;
                     bool audioStateTransition = hapticsStreaming != _wasHapticsStreaming
                         || speakerActive != _wasSpeakerActive
                         || micCaptureActive != _wasMicCaptureActive;
@@ -1391,7 +1397,8 @@ public sealed class NovaBridgeController : IDisposable
                             updatePlayerLedBrightness: false,
                             instantPlayerLeds: !playerLedsChanged,
                             unlockAudioPower: audioStateTransition,
-                            micCaptureActive: micCaptureActive);
+                            micCaptureActive: micCaptureActive,
+                            micVolumePercent: _usbServer?.UacMicVolumePercent ?? 100);
                         _bt.WriteReport(pkt31);
                         Interlocked.Increment(ref _diagTx31Count);
                     }
@@ -1408,10 +1415,10 @@ public sealed class NovaBridgeController : IDisposable
 
                         bool sendSpeaker = allowSpk && hasOpus;
                         byte[] audioPkt = (!sendSpeaker && useCompact33)
-                            ? DualSenseBtPackets.BuildBt33CompactHapticsReport(ref btSeq, ref blockCounter, haptics128)
+                            ? DualSenseBtPackets.BuildBt33CompactHapticsReport(ref btSeq, ref blockCounter, haptics128, micCaptureActive: micCaptureActive)
                             : DualSenseBtPackets.BuildBt39AudioReport(
                                 ref btSeq, ref blockCounter, haptics128, opus1, opus2,
-                                sendSpeaker, snapForAudio.HeadphonesPlugged);
+                                sendSpeaker, snapForAudio.HeadphonesPlugged, micCaptureActive: micCaptureActive);
                         _bt.WriteReport(audioPkt);
                         Interlocked.Increment(ref _diagTx39Count);
 
@@ -1438,14 +1445,14 @@ public sealed class NovaBridgeController : IDisposable
                     }
                     else if (micCaptureActive)
                     {
-                        // Keep the DualSense Bluetooth duplex audio engine awake at 47 Hz with silent haptics
-                        // when Windows opens the microphone while no game haptics are playing!
+                        // Assert pkt[4]=0x7F (bit 0 = Bluetooth mic duplex enable!) at 47 Hz with silent haptics
+                        // so the DualSense actively streams 100 Hz 48 kHz Opus mic frames back over BT 0x31!
                         haptics128.Clear();
                         opus1.Clear();
                         opus2.Clear();
                         var keepAlivePkt = DualSenseBtPackets.BuildBt39AudioReport(
                             ref btSeq, ref blockCounter, haptics128, opus1, opus2,
-                            speakerActive: false, snapForAudio.HeadphonesPlugged);
+                            speakerActive: false, snapForAudio.HeadphonesPlugged, micCaptureActive: true);
                         _bt.WriteReport(keepAlivePkt);
 
                         nextSendMs += twoBlockMs;
@@ -1457,6 +1464,18 @@ public sealed class NovaBridgeController : IDisposable
                     }
                     else
                     {
+                        if (micStopped)
+                        {
+                            // Explicitly transmit one 0x39 teardown packet with pkt[4]=0x7E (bit 0 cleared!)
+                            // so the DualSense immediately stops its 100 Hz BT Opus mic uplink when Windows closes the mic.
+                            haptics128.Clear();
+                            opus1.Clear();
+                            opus2.Clear();
+                            var stopMicPkt = DualSenseBtPackets.BuildBt39AudioReport(
+                                ref btSeq, ref blockCounter, haptics128, opus1, opus2,
+                                speakerActive: false, snapForAudio.HeadphonesPlugged, micCaptureActive: false);
+                            _bt.WriteReport(stopMicPkt);
+                        }
                         nextSendMs = sw.Elapsed.TotalMilliseconds;
                         Thread.Sleep(_audio.IsAudioActive ? 1 : 5);
                     }
@@ -1499,8 +1518,21 @@ public sealed class NovaBridgeController : IDisposable
                     // 3) IEEE CRC-32 (seed 0xA1) MUST match.
                     if (readBuf[0] == 0x31 && n >= 78 && (readBuf[1] & 0x02) != 0)
                     {
-                        if ((_usbServer?.IsAudioInActive ?? false) && Crc32DualSense.VerifyInputCrc(readBuf.AsSpan(0, 78)))
-                            _audio.PushBluetoothMicOpus(readBuf.AsSpan(3, 71));
+                        if (_usbServer?.IsAudioInActive ?? false)
+                        {
+                            bool crcOk = Crc32DualSense.VerifyInputCrc(readBuf.AsSpan(0, 78));
+                            bool decoded = (crcOk || readBuf[3] == 0xD4) && _audio.PushBluetoothMicOpus(readBuf.AsSpan(3, 71));
+                            if (!_loggedFirstMicRx)
+                            {
+                                _loggedFirstMicRx = true;
+                                NovaLog.Info($"[P{SlotIndex + 1}] First BT Opus mic frame received (len={n}, b1=0x{readBuf[1]:X2}, b2=0x{readBuf[2]:X2}, toc=0x{readBuf[3]:X2}, crcOk={crcOk}, decoded={decoded}, peak={_audio.MicPeak:0.00}, err={_audio.LastMicDecodeError ?? "none"}).");
+                            }
+                            else if (!decoded && !_loggedMicDecodeFail)
+                            {
+                                _loggedMicDecodeFail = true;
+                                NovaLog.Warn($"[P{SlotIndex + 1}] BT Opus mic decode failed (len={n}, head={Convert.ToHexString(readBuf.AsSpan(0, 12))}, crcOk={crcOk}, err={_audio.LastMicDecodeError ?? "none"}).");
+                            }
+                        }
                         continue;
                     }
 

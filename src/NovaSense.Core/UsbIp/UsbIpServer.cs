@@ -70,6 +70,16 @@ public sealed class UsbIpServer : IDisposable
     public bool IsClientConnected => _stream != null;
     public bool IsAudioInActive => _audioInAltSetting == 1;
     public bool IsUacMicMuted => _uacMutes.TryGetValue((5 << 8) | 0, out byte m) && m != 0;
+    public int UacMicVolumePercent
+    {
+        get
+        {
+            if (!_uacVolumes.TryGetValue((5 << 8) | 0, out short v))
+                return 100;
+            // UAC1 Feature Unit 5 range: -7680 (-30 dB) .. 0 (0 dB)
+            return (int)Math.Round(Math.Clamp((v + 7680.0) / 7680.0, 0.0, 1.0) * 100.0);
+        }
+    }
     public delegate void MicAudioInFillCallback(Span<byte> destinationStereo16);
     public MicAudioInFillCallback? MicAudioInProvider { get; set; }
 
@@ -79,6 +89,7 @@ public sealed class UsbIpServer : IDisposable
     public event Action<int>? AttachedPortResolved;
     public event Action<IReadOnlyList<int>>? ConflictingExternalPortsDetected;
     public event Action<bool>? AudioInActiveChanged;
+    public event Action? UacMicControlChanged;
 
     public UsbIpServer(
         int tcpPort,
@@ -501,6 +512,8 @@ public sealed class UsbIpServer : IDisposable
                     {
                         _uacMutes[key] = muted;
                         NovaLog.Info($"[USB] UAC1 SET_CUR Mute unit={unitId} ch={channel} muted={muted}");
+                        if (unitId == 5)
+                            try { UacMicControlChanged?.Invoke(); } catch { }
                     }
                 }
                 else if (selector == 0x02 && outPayload != null && outPayload.Length >= 2)
@@ -509,7 +522,10 @@ public sealed class UsbIpServer : IDisposable
                     if (!_uacVolumes.TryGetValue(key, out short prev) || prev != vol)
                     {
                         _uacVolumes[key] = vol;
-                        NovaLog.Info($"[USB] UAC1 SET_CUR Volume unit={unitId} ch={channel} val={vol} ({vol / 256.0:0.0} dB)");
+                        if (Math.Abs(vol - prev) >= 512 || vol == 0 || vol <= -7680)
+                            NovaLog.Info($"[USB] UAC1 SET_CUR Volume unit={unitId} ch={channel} val={vol} ({vol / 256.0:0.0} dB)");
+                        if (unitId == 5)
+                            try { UacMicControlChanged?.Invoke(); } catch { }
                     }
                 }
                 SendRetSubmit(seqnum, 0, (int)transferLen, null, null);
