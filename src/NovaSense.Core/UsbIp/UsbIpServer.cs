@@ -73,6 +73,7 @@ public sealed class UsbIpServer : IDisposable
     public event Action<byte[]>? IsoAudioOutReceived;
     public event Action<byte[], int>? IsoAudioOutSegmentReceived;
     public event Action<int>? AttachedPortResolved;
+    public event Action<IReadOnlyList<int>>? ConflictingExternalPortsDetected;
 
     public UsbIpServer(
         int tcpPort,
@@ -193,6 +194,7 @@ public sealed class UsbIpServer : IDisposable
         if (conflicts.Count > 0)
         {
             NovaLog.Warn($"Detected another virtual DualSense already attached on USB/IP VHCI port(s) [{string.Join(", ", conflicts)}] outside NovaSense's port range. Close other virtual USB controller bridges so games bind to NovaSense.");
+            try { ConflictingExternalPortsDetected?.Invoke(conflicts); } catch { }
         }
 
         // Run usbip.exe attach with a bounded wait so a background game holding PnP handles can never deadlock startup.

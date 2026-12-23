@@ -911,6 +911,7 @@ public sealed class NovaBridgeController : IDisposable
             if (_bt.HasExternalWriterConflict)
             {
                 NovaLog.Warn($"[P{SlotIndex + 1}] Another running app already holds a direct write handle to the raw Bluetooth DualSense (opened before HidHide cloaked it). Power-cycle the pad once (Power Off Pad -> press PS) to cleanly drop the stale handle without restarting your game!");
+                _owner.NotificationRequested?.Invoke($"Player {SlotIndex + 1}: Another app holds the raw Bluetooth controller handle. Power-cycle the pad (Power Off Pad → press PS) to prevent glitches.");
             }
 
             int tcpPort = _owner._settings.TcpPort + SlotIndex;
@@ -1103,6 +1104,10 @@ public sealed class NovaBridgeController : IDisposable
             {
                 _usbPort = port;
                 _isUsbAttached = true;
+            };
+            _usbServer.ConflictingExternalPortsDetected += ports =>
+            {
+                _owner.NotificationRequested?.Invoke($"Conflict detected: another virtual USB controller bridge is active on Port {string.Join(", ", ports)}. Close it to prevent double inputs or glitching.");
             };
             _usbServer.StartListening(sessionCts.Token);
             if (_owner._settings.PreventDefaultAudioSteal)
