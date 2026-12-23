@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using Microsoft.Win32;
 using NovaSense.Core.Native;
 using NovaSense.Core.UsbIp;
 
@@ -38,14 +39,49 @@ public static class DriverHealthChecker
     public const string HidHideCliPath = @"C:\Program Files\Nefarius Software Solutions\HidHide\x64\HidHideCLI.exe";
     public const string HidHideSysPath = @"C:\Windows\System32\drivers\HidHide.sys";
 
+    public static bool IsKernelServiceRegistered(string serviceName)
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{serviceName}");
+            if (key == null)
+                return false;
+
+            // Windows sets DeleteFlag = 1 when a service has been uninstalled and is queued for deletion on reboot.
+            object? deleteFlag = key.GetValue("DeleteFlag");
+            if (deleteFlag is int df && df != 0)
+                return false;
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static (bool Installed, bool NeedsReboot, string Details) EvaluateHidHideState(
+        bool deviceHandleOpened,
+        int lastWin32Error,
+        bool serviceRegistered)
+    {
+        if (deviceHandleOpened)
+            return (true, false, "Active (kernel driver ready)");
+        if (lastWin32Error == 5)
+            return (true, false, "Active (in use)");
+        if (serviceRegistered)
+            return (true, true, "Installed — restart Windows to activate");
+        return (false, false, "Not installed");
+    }
+
     public static DriverHealthReport Check()
     {
         bool usbipExeExists = File.Exists(UsbIpServer.UsbipExePath);
-        bool usbipSysExists = File.Exists(UsbipDriverSysPath);
-        bool usbipOk = usbipExeExists || usbipSysExists;
+        bool usbipServiceRegistered = IsKernelServiceRegistered("usbip2_ude") || IsKernelServiceRegistered("usbip2_vhci");
+        bool usbipOk = usbipExeExists && usbipServiceRegistered;
         string usbipDetail = "Not installed";
 
-        if (usbipExeExists)
+        if (usbipOk)
         {
             try
             {
@@ -58,15 +94,14 @@ public static class DriverHealthChecker
                 usbipDetail = "Ready";
             }
         }
-        else if (usbipSysExists)
+        else if (usbipServiceRegistered)
         {
+            usbipOk = true;
             usbipDetail = "Driver installed";
         }
 
-        bool hidHideOk = false;
-        bool needsReboot = false;
-        string hidHideDetail = "Not installed";
-
+        bool hidHideOpened;
+        int hidHideErr = 0;
         using (var h = Win32Hid.CreateFileW(
             @"\\.\HidHide",
             Win32Hid.GENERIC_READ,
@@ -76,27 +111,15 @@ public static class DriverHealthChecker
             0,
             IntPtr.Zero))
         {
-            if (!h.IsInvalid)
-            {
-                hidHideOk = true;
-                hidHideDetail = "Active (kernel driver ready)";
-            }
-            else
-            {
-                int err = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
-                if (err == 5)
-                {
-                    hidHideOk = true;
-                    hidHideDetail = "Active (in use)";
-                }
-                else if (File.Exists(HidHideSysPath) || File.Exists(HidHideCliPath))
-                {
-                    hidHideOk = true;
-                    needsReboot = true;
-                    hidHideDetail = "Installed — restart Windows to activate";
-                }
-            }
+            hidHideOpened = !h.IsInvalid;
+            if (!hidHideOpened)
+                hidHideErr = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
         }
+
+        // Only treat HidHide as pending-reboot if the Windows kernel service is genuinely registered
+        // (prevents an orphaned System32\drivers\HidHide.sys file left after uninstall from getting stuck in reboot state!).
+        bool hidHideServiceRegistered = !hidHideOpened && hidHideErr != 5 && IsKernelServiceRegistered("HidHide");
+        var (hidHideOk, needsReboot, hidHideDetail) = EvaluateHidHideState(hidHideOpened, hidHideErr, hidHideServiceRegistered);
 
         bool vigemInstalled = NovaSense.Core.VirtualPad.ViGEmXInputBridge.IsDriverInstalled();
         string vigemDetails = vigemInstalled

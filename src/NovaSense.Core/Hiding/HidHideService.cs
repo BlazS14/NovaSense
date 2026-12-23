@@ -185,17 +185,35 @@ public sealed class HidHideService : IDisposable
 
     private static SafeFileHandle? OpenHidHide(out int error)
     {
-        var handle = Win32Hid.CreateFileW(
-            DevicePath,
-            Win32Hid.GENERIC_READ | Win32Hid.GENERIC_WRITE,
-            Win32Hid.FILE_SHARE_READ | Win32Hid.FILE_SHARE_WRITE,
-            IntPtr.Zero,
-            Win32Hid.OPEN_EXISTING,
-            0,
-            IntPtr.Zero);
+        // HidHide's \\.\HidHide control device only allows one client at a time (returns ERROR_ACCESS_DENIED = 5
+        // while briefly busy with HidHideWatchdog or CLI). Retry with short backoff before giving up.
+        error = 0;
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            var handle = Win32Hid.CreateFileW(
+                DevicePath,
+                Win32Hid.GENERIC_READ | Win32Hid.GENERIC_WRITE,
+                Win32Hid.FILE_SHARE_READ | Win32Hid.FILE_SHARE_WRITE,
+                IntPtr.Zero,
+                Win32Hid.OPEN_EXISTING,
+                0,
+                IntPtr.Zero);
 
-        error = handle.IsInvalid ? System.Runtime.InteropServices.Marshal.GetLastWin32Error() : 0;
-        return handle;
+            if (!handle.IsInvalid)
+            {
+                error = 0;
+                return handle;
+            }
+
+            error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            handle.Dispose();
+            if (error != 5 || attempt == 4)
+                return null;
+
+            Thread.Sleep(50 * (attempt + 1));
+        }
+
+        return null;
     }
 
     private static List<string> ReadMultiString(SafeFileHandle handle, uint ioctl)

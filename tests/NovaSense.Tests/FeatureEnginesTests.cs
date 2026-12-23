@@ -736,4 +736,28 @@ public sealed class FeatureEnginesTests
         Assert.Single(conflicts);
         Assert.Equal(2, conflicts[0]);
     }
+
+    [Fact]
+    public void DriverHealthChecker_DoesNotTreatOrphanHidHideFileAsPendingReboot()
+    {
+        // Active driver handle open -> installed, no reboot
+        var active = NovaSense.Core.Diagnostics.DriverHealthChecker.EvaluateHidHideState(true, 0, false);
+        Assert.True(active.Installed);
+        Assert.False(active.NeedsReboot);
+
+        // Busy (ERROR_ACCESS_DENIED = 5) -> active, no reboot
+        var busy = NovaSense.Core.Diagnostics.DriverHealthChecker.EvaluateHidHideState(false, 5, false);
+        Assert.True(busy.Installed);
+        Assert.False(busy.NeedsReboot);
+
+        // Registered service but device not yet loaded -> installed, needs reboot
+        var pending = NovaSense.Core.Diagnostics.DriverHealthChecker.EvaluateHidHideState(false, 2, true);
+        Assert.True(pending.Installed);
+        Assert.True(pending.NeedsReboot);
+
+        // Uninstalled service (even if orphan HidHide.sys file remains on disk!) -> NOT installed, no reboot!
+        var orphan = NovaSense.Core.Diagnostics.DriverHealthChecker.EvaluateHidHideState(false, 2, false);
+        Assert.False(orphan.Installed);
+        Assert.False(orphan.NeedsReboot);
+    }
 }

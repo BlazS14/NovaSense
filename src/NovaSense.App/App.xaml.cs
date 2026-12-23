@@ -17,6 +17,7 @@ public partial class App : System.Windows.Application
     private EventWaitHandle? _quitEvent;
     private EventWaitHandle? _quitKeepCloakEvent;
     private EventWaitHandle? _showEvent;
+    private NovaSettings? _settings;
     private NovaBridgeController? _bridge;
     private TrayController? _tray;
     private MainWindow? _window;
@@ -70,8 +71,14 @@ public partial class App : System.Windows.Application
             Dispatcher.BeginInvoke(() => ShutdownGracefully(keepHidHideCloaks: true));
         });
 
-        // Uncloak HidHide cleanly if Windows shuts down or restarts while NovaSense is in the tray
-        SessionEnding += (_, _) => ShutdownGracefully(keepHidHideCloaks: false);
+        // On Windows shutdown/restart, preserve HidHide cloaks when Start with Windows is enabled so
+        // HidHide.sys keeps the raw Bluetooth pad cloaked at kernel boot before Steam or games can grab it!
+        // Manual Quit still uncloaks cleanly so the pad works natively without NovaSense.
+        SessionEnding += (_, _) =>
+        {
+            bool keepCloakOnReboot = _settings is { AutoStartWithWindows: true, EnableHidHide: true };
+            ShutdownGracefully(keepHidHideCloaks: keepCloakOnReboot);
+        };
 
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
         _ = Task.Run(() =>
@@ -87,6 +94,7 @@ public partial class App : System.Windows.Application
         });
 
         var settings = NovaSettings.Load();
+        _settings = settings;
         _bridge = new NovaBridgeController(settings);
         _tray = new TrayController(_bridge);
 
