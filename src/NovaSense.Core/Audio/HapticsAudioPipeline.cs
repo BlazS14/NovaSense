@@ -34,6 +34,18 @@ public sealed class HapticsAudioPipeline
     private bool _hasPrevSpk;
 
     private readonly IOpusEncoder? _encoder;
+    private readonly IOpusDecoder? _micDecoder;
+    private readonly object _micLock = new();
+    private readonly short[] _micRing = new short[48000 / 2]; // 500 ms mono 48 kHz decoded BT mic ring
+    private readonly short[] _micDecodeScratch = new short[OpusChunkFrames]; // 480 mono samples (10 ms)
+    private int _micWrite;
+    private int _micRead;
+    private int _micCount;
+    private long _lastMicPacketTicks;
+    private volatile float _micPeak;
+
+    public float MicPeak => IsMicReceiving ? _micPeak : 0f;
+    public bool IsMicReceiving => Environment.TickCount64 - Interlocked.Read(ref _lastMicPacketTicks) < 350;
     private long _lastAudioTicks;
     private long _lastNativeAudioTicks;
     private long _lastPushTicks;
@@ -85,6 +97,16 @@ public sealed class HapticsAudioPipeline
             NovaLog.Warn($"Opus encoder init failed (haptics-only mode): {ex.Message}");
             _encoder = null;
         }
+
+        try
+        {
+            _micDecoder = OpusCodecFactory.CreateDecoder(48000, 1);
+        }
+        catch (Exception ex)
+        {
+            NovaLog.Warn($"Opus mic decoder init failed: {ex.Message}");
+            _micDecoder = null;
+        }
     }
 
     public bool IsAudioActive =>
@@ -107,6 +129,88 @@ public sealed class HapticsAudioPipeline
     {
         _rumbleHeavy = heavy;
         _rumbleLight = light;
+    }
+
+    /// <summary>
+    /// Decodes a 71-byte Bluetooth 0x31 Opus microphone frame (48 kHz mono, 10 ms = 480 samples)
+    /// into the wireless microphone ring buffer for USB ISO IN (EP 0x82) capture.
+    /// </summary>
+    public bool PushBluetoothMicOpus(ReadOnlySpan<byte> opusFrame71)
+    {
+        if (_micDecoder == null || opusFrame71.IsEmpty)
+            return false;
+
+        try
+        {
+            int decoded;
+            int maxAbs = 0;
+            lock (_micLock)
+            {
+                decoded = _micDecoder.Decode(opusFrame71, _micDecodeScratch, OpusChunkFrames, false);
+                if (decoded <= 0)
+                    return false;
+
+                int cap = _micRing.Length;
+                for (int i = 0; i < decoded; i++)
+                {
+                    short s = _micDecodeScratch[i];
+                    int a = Math.Abs((int)s);
+                    if (a > maxAbs) maxAbs = a;
+                    _micRing[_micWrite] = s;
+                    _micWrite = (_micWrite + 1) % cap;
+                    if (_micCount == cap)
+                        _micRead = (_micRead + 1) % cap;
+                    else
+                        _micCount++;
+                }
+
+                // Cap mic backlog to ~60 ms (2880 samples) for crisp low-latency voice chat
+                const int maxMicBacklog = 2880;
+                while (_micCount > maxMicBacklog)
+                {
+                    _micRead = (_micRead + 1) % cap;
+                    _micCount--;
+                }
+            }
+
+            _micPeak = MathF.Min(1f, maxAbs / 24000f) * 0.45f + _micPeak * 0.55f;
+            Interlocked.Exchange(ref _lastMicPacketTicks, Environment.TickCount64);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Fills a USB ISO IN (EP 0x82) 2-channel 16-bit 48 kHz PCM buffer from decoded Bluetooth DualSense mic frames.
+    /// Outputs clean silence when muted or when no microphone frames are queued.
+    /// </summary>
+    public void ReadMicPcmStereo16(Span<byte> dstStereo16, bool muted)
+    {
+        dstStereo16.Clear();
+        if (muted || dstStereo16.Length < 4)
+            return;
+
+        int frames = dstStereo16.Length / 4;
+        lock (_micLock)
+        {
+            if (_micCount <= 0)
+                return;
+
+            int cap = _micRing.Length;
+            int take = Math.Min(frames, _micCount);
+            for (int i = 0; i < take; i++)
+            {
+                short sample = _micRing[_micRead];
+                _micRead = (_micRead + 1) % cap;
+                _micCount--;
+                int off = i * 4;
+                System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(dstStereo16.Slice(off, 2), sample);
+                System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(dstStereo16.Slice(off + 2, 2), sample);
+            }
+        }
     }
 
     public void PushInterleaved4ChPcm(ReadOnlySpan<byte> pcmBytes)

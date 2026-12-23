@@ -1,3 +1,5 @@
+using Concentus;
+using Concentus.Enums;
 using NovaSense.Core.Audio;
 using NovaSense.Core.Config;
 using NovaSense.Core.Features;
@@ -19,6 +21,10 @@ public sealed class ProtocolTests
         var cfg = DualSenseDescriptors.BuildConfigDescriptor(DualSenseDescriptors.PidDualSense, false);
         Assert.Equal(227, cfg.Length);
         Assert.Equal(227, BitConverter.ToUInt16(cfg, 2)); // wTotalLength matches 227
+        Assert.Equal(0x09, cfg[204]); // HID Class Descriptor bLength
+        Assert.Equal(0x21, cfg[205]); // HID Class Descriptor bDescriptorType
+        Assert.Equal(0x22, cfg[210]); // Report Descriptor type (MUST stay 0x22!)
+        Assert.Equal(289, BitConverter.ToUInt16(cfg, 211)); // wDescriptorLength for standard DualSense
 
         var repDs5 = DualSenseDescriptors.GetHidReportDescriptor(DualSenseDescriptors.PidDualSense);
         Assert.Equal(289, repDs5.Length);
@@ -27,7 +33,10 @@ public sealed class ProtocolTests
         Assert.Equal(437, repEdge.Length);
 
         var cfgEdge = DualSenseDescriptors.BuildConfigDescriptor(DualSenseDescriptors.PidDualSenseEdge, true);
-        Assert.Equal(437, BitConverter.ToUInt16(cfgEdge, 210));
+        Assert.Equal(0x09, cfgEdge[204]);
+        Assert.Equal(0x21, cfgEdge[205]);
+        Assert.Equal(0x22, cfgEdge[210]); // Regression guard against Code 10 STATUS_DEVICE_DATA_ERROR on DualSense Edge!
+        Assert.Equal(437, BitConverter.ToUInt16(cfgEdge, 211));
         Assert.Equal(0x04, cfgEdge[219]); // 1000 Hz HS bInterval
     }
 
@@ -573,5 +582,97 @@ public sealed class ProtocolTests
             Assert.Contains(opus1, b => b != 0);
             Assert.Contains(opus2, b => b != 0);
         }
+    }
+
+    [Fact]
+    public void BluetoothMicPipeline_DecodesOpusFrameToStereo48kAndRespectsMute()
+    {
+        var pipeline = new HapticsAudioPipeline();
+        var enc = OpusCodecFactory.CreateEncoder(48000, 1, OpusApplication.OPUS_APPLICATION_VOIP);
+        enc.Bitrate = 56800; // ~71 bytes per 10 ms frame
+
+        var mono480 = new short[480];
+        var opus71 = new byte[71];
+        for (int frame = 0; frame < 4; frame++)
+        {
+            for (int i = 0; i < 480; i++)
+                mono480[i] = (short)(Math.Sin(2.0 * Math.PI * 600.0 * (frame * 480 + i) / 48000.0) * 16000);
+            int encoded = enc.Encode(mono480.AsSpan(), 480, opus71.AsSpan(), opus71.Length);
+            Assert.True(encoded > 0);
+            pipeline.PushBluetoothMicOpus(opus71.AsSpan(0, encoded));
+        }
+
+        Assert.True(pipeline.IsMicReceiving);
+        Assert.True(pipeline.MicPeak > 0.05f);
+
+        // Unmuted USB Audio IN (48 kHz 16-bit 2ch stereo: 192 bytes per 1 ms USB frame)
+        var usbStereo = new byte[192 * 4];
+        pipeline.ReadMicPcmStereo16(usbStereo, muted: false);
+        bool anyNonZero = false;
+        for (int i = 0; i < usbStereo.Length; i += 4)
+        {
+            short l = BitConverter.ToInt16(usbStereo, i);
+            short r = BitConverter.ToInt16(usbStereo, i + 2);
+            Assert.Equal(l, r); // Mono mic duplicated cleanly to L & R stereo channels
+            if (l != 0) anyNonZero = true;
+        }
+        Assert.True(anyNonZero);
+
+        // Muted USB Audio IN MUST output exact digital silence
+        var usbMuted = new byte[192 * 4];
+        pipeline.ReadMicPcmStereo16(usbMuted, muted: true);
+        Assert.All(usbMuted, b => Assert.Equal(0, b));
+    }
+
+    [Fact]
+    public void Bt31Packet_EnablesAndDisablesMicCaptureFlagsCleanly()
+    {
+        var empty47 = new byte[47];
+        byte seq = 1;
+
+        var micOn = DualSenseBtPackets.BuildBt31StateReport(
+            empty47, ref seq, hapticsStreaming: false, speakerActive: false, headphonesPlugged: false,
+            lightR: 0, lightG: 128, lightB: 255, playerLedMask: 0x04, applyCustomLights: true,
+            unlockAudioPower: true, micCaptureActive: true);
+        Assert.Equal(0xC0, micOn[3 + 0] & 0xC0); // MIC_VOLUME | AUDIO_CONTROL
+        Assert.Equal(0x50, micOn[3 + 6]);        // mic_volume
+        Assert.Equal(0x01, micOn[3 + 7] & 0x03); // internal mic array selected
+        Assert.Equal(0x08, micOn[3 + 37] & 0x08); // BT Opus mic uplink enabled
+
+        var micOff = DualSenseBtPackets.BuildBt31StateReport(
+            empty47, ref seq, hapticsStreaming: false, speakerActive: false, headphonesPlugged: false,
+            lightR: 0, lightG: 128, lightB: 255, playerLedMask: 0x04, applyCustomLights: true,
+            unlockAudioPower: true, micCaptureActive: false);
+        Assert.Equal(0x80, micOff[3 + 1] & 0x80); // AUDIO_CONTROL2_ENABLE asserted on transition
+        Assert.Equal(0x00, micOff[3 + 37] & 0x08); // BT Opus mic uplink explicitly disabled
+    }
+
+    [Fact]
+    public void StickCenterCalibration_AppliesOffsetBeforeDeadzoneAndCurve()
+    {
+        var bt = new byte[78];
+        bt[0] = 0x31;
+        bt[1] = 0x01;
+        bt[2 + 0] = 132; // Left X resting drift +4
+        bt[2 + 1] = 125; // Left Y resting drift -3
+        bt[2 + 2] = 122; // Right X resting drift -6
+        bt[2 + 3] = 134; // Right Y resting drift +6
+
+        var s = new NovaSettings
+        {
+            LeftStickDeadzone = 0.0,
+            RightStickDeadzone = 0.0,
+            LeftStickCenterOffsetX = 4,
+            LeftStickCenterOffsetY = -3,
+            RightStickCenterOffsetX = -6,
+            RightStickCenterOffsetY = 6
+        };
+
+        var usb = new byte[64];
+        Assert.Equal(64, DualSenseInputState.TranslateBtToUsb01(bt, usb, maskTouchpad: false, shapingSettings: s));
+        Assert.Equal(128, usb[1]);
+        Assert.Equal(128, usb[2]);
+        Assert.Equal(128, usb[3]);
+        Assert.Equal(128, usb[4]);
     }
 }

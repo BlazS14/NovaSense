@@ -68,12 +68,17 @@ public sealed class UsbIpServer : IDisposable
 
     public int AttachedPort { get; private set; }
     public bool IsClientConnected => _stream != null;
+    public bool IsAudioInActive => _audioInAltSetting == 1;
+    public bool IsUacMicMuted => _uacMutes.TryGetValue((5 << 8) | 0, out byte m) && m != 0;
+    public delegate void MicAudioInFillCallback(Span<byte> destinationStereo16);
+    public MicAudioInFillCallback? MicAudioInProvider { get; set; }
 
     public event Action<byte[]>? GameOutputReportReceived;
     public event Action<byte[]>? IsoAudioOutReceived;
     public event Action<byte[], int>? IsoAudioOutSegmentReceived;
     public event Action<int>? AttachedPortResolved;
     public event Action<IReadOnlyList<int>>? ConflictingExternalPortsDetected;
+    public event Action<bool>? AudioInActiveChanged;
 
     public UsbIpServer(
         int tcpPort,
@@ -175,6 +180,7 @@ public sealed class UsbIpServer : IDisposable
 
         _cts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
         _listener = new TcpListener(IPAddress.Loopback, _port);
+        _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         _listener.Start(2);
         NovaLog.Info($"USB/IP server listening on 127.0.0.1:{_port} (PID 0x{_pid:X4}, 480 Mbps High-Speed)");
 
@@ -462,6 +468,7 @@ public sealed class UsbIpServer : IDisposable
                 {
                     _audioInAltSetting = alt;
                     NovaLog.Info($"[USB] Audio IN interface (2ch Mic) {(alt == 1 ? "OPENED (alt=1)" : $"CLOSED (alt={alt})")}.");
+                    try { AudioInActiveChanged?.Invoke(alt == 1); } catch { }
                 }
             }
             SendRetSubmit(seqnum, 0, 0, null, null);
@@ -717,7 +724,7 @@ public sealed class UsbIpServer : IDisposable
             return;
         }
 
-        _ = CompleteIsoDelayedAsync(seqnum, transferLen, rentedReply, isoLen, packets, sendSilentInPayload: false, deadlineTicks: next, ct);
+        _ = CompleteIsoDelayedAsync(seqnum, transferLen, rentedReply, isoLen, packets, sendInPayload: false, deadlineTicks: next, ct);
     }
 
     private void CompleteIsoIn(uint seqnum, int transferLen, ReadOnlySpan<byte> isoDescs, CancellationToken ct)
@@ -735,17 +742,17 @@ public sealed class UsbIpServer : IDisposable
 
         int isoLen = isoDescs.Length;
         byte[] rentedReply = ArrayPool<byte>.Shared.Rent(isoLen);
-        BuildIsoReplyDescs(isoDescs, rentedReply.AsSpan(0, isoLen), packets);
+        int totalActual = BuildIsoInReplyDescs(isoDescs, rentedReply.AsSpan(0, isoLen), packets);
 
-        if (_silentIsoInBuf.Length < transferLen)
-            _silentIsoInBuf = new byte[transferLen];
+        if (_silentIsoInBuf.Length < totalActual)
+            _silentIsoInBuf = new byte[Math.Max(totalActual, transferLen)];
 
         long remaining = next - now;
         if (remaining <= 0)
         {
             try
             {
-                SendRetSubmit(seqnum, 0, transferLen, payload: _silentIsoInBuf.AsSpan(0, transferLen), isoDescs: rentedReply.AsSpan(0, isoLen), errorCount: 0, numberOfPackets: packets);
+                SendIsoReply(seqnum, totalActual, rentedReply, isoLen, packets, sendInPayload: true);
             }
             finally
             {
@@ -754,7 +761,7 @@ public sealed class UsbIpServer : IDisposable
             return;
         }
 
-        _ = CompleteIsoDelayedAsync(seqnum, transferLen, rentedReply, isoLen, packets, sendSilentInPayload: true, deadlineTicks: next, ct);
+        _ = CompleteIsoDelayedAsync(seqnum, totalActual, rentedReply, isoLen, packets, sendInPayload: true, deadlineTicks: next, ct);
     }
 
     private static void BuildIsoReplyDescs(ReadOnlySpan<byte> isoDescs, Span<byte> replyIso, int packets)
@@ -769,13 +776,34 @@ public sealed class UsbIpServer : IDisposable
         }
     }
 
+    /// <summary>
+    /// Builds ISO IN (48 kHz 2ch 16-bit Mic, EP 0x82 wMaxPacketSize=196) reply descriptors with exact
+    /// 48-frame (192-byte) 1 ms packets so Windows usbaudio.sys receives exact 48,000 Hz audio with zero clock drift.
+    /// Returns the total packed actual_length across all packets.
+    /// </summary>
+    private static int BuildIsoInReplyDescs(ReadOnlySpan<byte> isoDescs, Span<byte> replyIso, int packets)
+    {
+        int totalActual = 0;
+        for (int i = 0; i < packets; i++)
+        {
+            int o = i * 16;
+            uint pktLen = BinaryPrimitives.ReadUInt32BigEndian(isoDescs.Slice(o + 4, 4));
+            uint pktActual = Math.Min(pktLen, 192u) & ~3u; // exact 48 stereo 16-bit samples per 1 ms frame
+            isoDescs.Slice(o, 8).CopyTo(replyIso.Slice(o, 8)); // preserve offset & requested length
+            BinaryPrimitives.WriteUInt32BigEndian(replyIso.Slice(o + 8, 4), pktActual);
+            BinaryPrimitives.WriteUInt32BigEndian(replyIso.Slice(o + 12, 4), 0); // status = OK
+            totalActual += (int)pktActual;
+        }
+        return totalActual;
+    }
+
     private async Task CompleteIsoDelayedAsync(
         uint seqnum,
         int transferLen,
         byte[] rentedReply,
         int isoLen,
         int packets,
-        bool sendSilentInPayload,
+        bool sendInPayload,
         long deadlineTicks,
         CancellationToken ct)
     {
@@ -789,7 +817,7 @@ public sealed class UsbIpServer : IDisposable
             if (ct.IsCancellationRequested || _stream == null)
                 return;
 
-            SendIsoReply(seqnum, transferLen, rentedReply, isoLen, packets, sendSilentInPayload);
+            SendIsoReply(seqnum, transferLen, rentedReply, isoLen, packets, sendInPayload);
         }
         catch (OperationCanceledException) { }
         catch { }
@@ -799,12 +827,35 @@ public sealed class UsbIpServer : IDisposable
         }
     }
 
-    private void SendIsoReply(uint seqnum, int transferLen, byte[] replyIso, int isoLen, int packets, bool sendSilentInPayload)
+    private void SendIsoReply(uint seqnum, int transferLen, byte[] replyIso, int isoLen, int packets, bool sendInPayload)
     {
-        var payload = sendSilentInPayload
-            ? _silentIsoInBuf.AsSpan(0, Math.Min(transferLen, _silentIsoInBuf.Length))
-            : ReadOnlySpan<byte>.Empty;
-        SendRetSubmit(seqnum, 0, transferLen, payload: payload, isoDescs: replyIso.AsSpan(0, isoLen), errorCount: 0, numberOfPackets: packets);
+        if (!sendInPayload)
+        {
+            SendRetSubmit(seqnum, 0, transferLen, payload: ReadOnlySpan<byte>.Empty, isoDescs: replyIso.AsSpan(0, isoLen), errorCount: 0, numberOfPackets: packets);
+            return;
+        }
+
+        var micProvider = MicAudioInProvider;
+        if (micProvider == null)
+        {
+            SendRetSubmit(seqnum, 0, transferLen, payload: _silentIsoInBuf.AsSpan(0, Math.Min(transferLen, _silentIsoInBuf.Length)), isoDescs: replyIso.AsSpan(0, isoLen), errorCount: 0, numberOfPackets: packets);
+            return;
+        }
+
+        byte[] rentedPcm = ArrayPool<byte>.Shared.Rent(transferLen);
+        try
+        {
+            // USB/IP ISO IN RET_SUBMIT transmits packed payload bytes matching sum(iso[i].actual_length) == transferLen.
+            var pcmSpan = rentedPcm.AsSpan(0, transferLen);
+            pcmSpan.Clear();
+            if (transferLen >= 4)
+                micProvider(pcmSpan.Slice(0, transferLen & ~3));
+            SendRetSubmit(seqnum, 0, transferLen, payload: pcmSpan, isoDescs: replyIso.AsSpan(0, isoLen), errorCount: 0, numberOfPackets: packets);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rentedPcm);
+        }
     }
 
     private void SendOpRepImport(NetworkStream stream)
@@ -1178,6 +1229,8 @@ public sealed class UsbIpServer : IDisposable
     public void Dispose()
     {
         try { _cts?.Cancel(); } catch { }
+        // Stop TCP listener FIRST so rapid Bluetooth power-cycle/reconnect never hits WSAEADDRINUSE while DetachPort finishes!
+        try { _listener?.Stop(); } catch { }
         if (AttachedPort > 0)
         {
             DetachPort(AttachedPort);
@@ -1187,7 +1240,6 @@ public sealed class UsbIpServer : IDisposable
         {
             DetachStaleLoopbackPorts(_port, _busId);
         }
-        try { _listener?.Stop(); } catch { }
         try { _acceptTask?.Wait(1000); } catch { }
         _cts?.Dispose();
     }

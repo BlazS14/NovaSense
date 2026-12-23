@@ -78,7 +78,8 @@ public static class DualSenseBtPackets
         bool updatePlayerLeds = true,
         bool updatePlayerLedBrightness = false,
         bool instantPlayerLeds = false,
-        bool unlockAudioPower = true)
+        bool unlockAudioPower = true,
+        bool micCaptureActive = false)
     {
         var pkt = new byte[BtStateReportLength];
         pkt[0] = 0x31;
@@ -126,6 +127,24 @@ public static class DualSenseBtPackets
             byte route = headphonesPlugged ? (byte)0x00 : (byte)0x38;
             pkt[3 + 7] = (byte)((pkt[3 + 7] & ~0x38) | route);
             pkt[3 + 37] = (byte)((pkt[3 + 37] & ~0x07) | 0x02); // +6 dB speaker preamp gain (bit 0x08 stays 0!)
+        }
+
+        if (micCaptureActive)
+        {
+            // Enable DualSense Bluetooth microphone capture (48 kHz mono Opus frames arrive on BT 0x31 with byte1 bit 0x02,
+            // safely isolated from HID controller input!). Auto-selects headset mic if plugged in, else internal mic array.
+            pkt[3 + 0] |= 0xC0; // valid_flag0: MIC_VOLUME (0x40) | AUDIO_CONTROL (0x80)
+            pkt[3 + 1] |= 0x82; // valid_flag1: POWER_SAVE_CONTROL (0x02) | AUDIO_CONTROL2_ENABLE (0x80)
+            pkt[3 + 6] = 0x50;  // mic_volume: strong clean gain (0x40..0x64)
+            pkt[3 + 7] = (byte)((pkt[3 + 7] & ~0x03) | (headphonesPlugged ? 0x02 : 0x01)); // 0x01=internal mic, 0x02=headset mic
+            pkt[3 + 9] &= unchecked((byte)~0x9C); // ensure mic (0x10), audio (0x08), haptics (0x04), mute (0x80) stay unmuted
+            pkt[3 + 37] |= 0x08; // enable Bluetooth 100 Hz Opus microphone return uplink (filtered strictly by (b1 & 0x02) != 0)
+        }
+        else if (unlockAudioPower)
+        {
+            // Explicitly clear audio_control2 bit 0x08 when mic capture stops so BT airtime isn't spent on idle mic packets.
+            pkt[3 + 1] |= 0x80;
+            pkt[3 + 37] &= unchecked((byte)~0x08);
         }
 
         if (muteLedMode.HasValue)

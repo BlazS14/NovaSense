@@ -29,8 +29,15 @@ public sealed record ControllerSlotSnapshot
     public string EstimatedTimeRemaining { get; init; } = "";
     public bool HeadphonesPlugged { get; init; }
     public int PollingRateHz { get; init; }
+    public double InputLatencyAvgMs { get; init; }
+    public double InputLatencyMinMs { get; init; }
+    public double InputLatencyMaxMs { get; init; }
+    public double InputJitterMs { get; init; }
     public bool IsHapticsStreaming { get; init; }
     public bool IsSpeakerStreaming { get; init; }
+    public bool IsMicUsbOpen { get; init; }
+    public bool IsMicStreaming { get; init; }
+    public float MicPeak { get; init; }
     public bool UsingCompact33Mode { get; init; }
     public bool IsMicMuted { get; init; }
     public int IdleSeconds { get; init; }
@@ -48,6 +55,7 @@ public sealed record ControllerSlotSnapshot
     public double GyroOutputStickY { get; init; }
     public bool HasExternalWriterConflict { get; init; }
     public bool IsGyroCalibrating { get; init; }
+    public bool IsStickCalibrating { get; init; }
     public bool HasGyroFactoryCalibration { get; init; }
     public bool HasGyroDeskCalibration { get; init; }
     public bool IsLoopbackHapticsActive { get; init; }
@@ -71,8 +79,15 @@ public sealed record BridgeStatusSnapshot
     public string EstimatedTimeRemaining { get; init; } = "";
     public bool HeadphonesPlugged { get; init; }
     public int PollingRateHz { get; init; }
+    public double InputLatencyAvgMs { get; init; }
+    public double InputLatencyMinMs { get; init; }
+    public double InputLatencyMaxMs { get; init; }
+    public double InputJitterMs { get; init; }
     public bool IsHapticsStreaming { get; init; }
     public bool IsSpeakerStreaming { get; init; }
+    public bool IsMicUsbOpen { get; init; }
+    public bool IsMicStreaming { get; init; }
+    public float MicPeak { get; init; }
     public bool UsingCompact33Mode { get; init; }
     public bool IsTouchpadMouseEnabled { get; init; }
     public bool IsGyroMouseActive { get; init; }
@@ -103,6 +118,7 @@ public sealed record BridgeStatusSnapshot
     public bool HasExternalWriterConflict { get; init; }
     public bool HasDuplicateUsbWriterConflict { get; init; }
     public bool IsGyroCalibrating { get; init; }
+    public bool IsStickCalibrating { get; init; }
     public bool HasGyroFactoryCalibration { get; init; }
     public bool HasGyroDeskCalibration { get; init; }
     public bool IsLoopbackHapticsActive { get; init; }
@@ -288,6 +304,25 @@ public sealed class NovaBridgeController : IDisposable
         if (slot == null) return false;
         slot.StartGyroDeskCalibration();
         return true;
+    }
+
+    public bool CalibrateStickCenters(int? slotIndex = null)
+    {
+        var slot = GetSlotOrFirst(slotIndex ?? _selectedSlotIndex);
+        if (slot == null) return false;
+        slot.StartStickCenterCalibration();
+        return true;
+    }
+
+    public void ResetStickCenterCalibration()
+    {
+        _settings.LeftStickCenterOffsetX = 0;
+        _settings.LeftStickCenterOffsetY = 0;
+        _settings.RightStickCenterOffsetX = 0;
+        _settings.RightStickCenterOffsetY = 0;
+        _settings.Save();
+        NotifySettingsChanged();
+        NovaLog.Info("Stick center calibration offsets reset to 0.");
     }
 
     public bool PowerOffSlot(int? slotIndex = null)
@@ -496,6 +531,7 @@ public sealed class NovaBridgeController : IDisposable
 
     private async Task RunPadSlotAsync(ActivePadSlot slot, CancellationToken ct)
     {
+        bool hadSessionError = false;
         try
         {
             await slot.RunAsync(ct);
@@ -503,6 +539,7 @@ public sealed class NovaBridgeController : IDisposable
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
+            hadSessionError = true;
             NovaLog.Error($"[P{slot.SlotIndex + 1}] Session error: {ex.Message}");
         }
         finally
@@ -518,6 +555,11 @@ public sealed class NovaBridgeController : IDisposable
             UpdateHighResTimerState(remaining);
             slot.Dispose();
             PublishCombinedStatus(forceEmit: true);
+            if (hadSessionError && !ct.IsCancellationRequested)
+            {
+                // Brief backoff after socket/transport errors so OS releases TCP ports cleanly before re-opening.
+                try { await Task.Delay(350, ct); } catch { }
+            }
             NotifyDeviceTopologyChanged();
         }
     }
@@ -606,8 +648,15 @@ public sealed class NovaBridgeController : IDisposable
             EstimatedTimeRemaining = primarySnap?.EstimatedTimeRemaining ?? "",
             HeadphonesPlugged = primarySnap?.HeadphonesPlugged ?? false,
             PollingRateHz = primarySnap?.PollingRateHz ?? 0,
+            InputLatencyAvgMs = primarySnap?.InputLatencyAvgMs ?? 0,
+            InputLatencyMinMs = primarySnap?.InputLatencyMinMs ?? 0,
+            InputLatencyMaxMs = primarySnap?.InputLatencyMaxMs ?? 0,
+            InputJitterMs = primarySnap?.InputJitterMs ?? 0,
             IsHapticsStreaming = primarySnap?.IsHapticsStreaming ?? false,
             IsSpeakerStreaming = primarySnap?.IsSpeakerStreaming ?? false,
+            IsMicUsbOpen = primarySnap?.IsMicUsbOpen ?? false,
+            IsMicStreaming = primarySnap?.IsMicStreaming ?? false,
+            MicPeak = primarySnap?.MicPeak ?? 0f,
             UsingCompact33Mode = primarySnap?.UsingCompact33Mode ?? false,
             IsTouchpadMouseEnabled = effectiveSettings.TouchpadMouseEnabled,
             IsGyroMouseActive = primary?.IsGyroActive ?? false,
@@ -640,6 +689,7 @@ public sealed class NovaBridgeController : IDisposable
             HasExternalWriterConflict = slotSnaps.Any(s => s.HasExternalWriterConflict),
             HasDuplicateUsbWriterConflict = _hasDuplicateUsbWriterConflict,
             IsGyroCalibrating = primarySnap?.IsGyroCalibrating ?? false,
+            IsStickCalibrating = primarySnap?.IsStickCalibrating ?? false,
             HasGyroFactoryCalibration = primarySnap?.HasGyroFactoryCalibration ?? false,
             HasGyroDeskCalibration = primarySnap?.HasGyroDeskCalibration ?? false,
             IsLoopbackHapticsActive = primarySnap?.IsLoopbackHapticsActive ?? false,
@@ -727,6 +777,17 @@ public sealed class NovaBridgeController : IDisposable
         private volatile bool _isUsbAttached;
         private volatile int _usbPort;
         private volatile int _pollingHz;
+        private double _latencyAvgMs;
+        private double _latencyMinMs;
+        private double _latencyMaxMs;
+        private double _jitterMs;
+        private volatile bool _isStickCalibrating;
+        private long _stickCalUntilTicks;
+        private long _stickCalSumLx;
+        private long _stickCalSumLy;
+        private long _stickCalSumRx;
+        private long _stickCalSumRy;
+        private int _stickCalSamples;
         private volatile byte _activeR;
         private volatile byte _activeG = 128;
         private volatile byte _activeB = 255;
@@ -762,6 +823,7 @@ public sealed class NovaBridgeController : IDisposable
         private bool _wasNovaSenseForeground;
         private bool _wasHapticsStreaming;
         private bool _wasSpeakerActive;
+        private bool _wasMicCaptureActive;
         private int _diagUrbCount;
         private int _diagTx39Count;
         private int _diagTx31Count;
@@ -882,6 +944,20 @@ public sealed class NovaBridgeController : IDisposable
             _lightbar.TriggerFlash(0, 210, 255, 1000);
             _stateDirty = true;
             NovaLog.Info($"[P{SlotIndex + 1}] Calibrating gyro drift (keep controller still on desk for 1 second)…");
+        }
+
+        public void StartStickCenterCalibration()
+        {
+            _stickCalSumLx = 0;
+            _stickCalSumLy = 0;
+            _stickCalSumRx = 0;
+            _stickCalSumRy = 0;
+            _stickCalSamples = 0;
+            _stickCalUntilTicks = Environment.TickCount64 + 500;
+            _isStickCalibrating = true;
+            _lightbar.TriggerFlash(0, 210, 255, 500);
+            _stateDirty = true;
+            NovaLog.Info($"[P{SlotIndex + 1}] Calibrating stick centers (leave both sticks untouched for 0.5 seconds)…");
         }
 
         public void PushLoopbackHaptics(short[] stereo48k, int frameCount, float gain)
@@ -1111,6 +1187,16 @@ public sealed class NovaBridgeController : IDisposable
             {
                 _owner.NotificationRequested?.Invoke($"Conflict detected: another virtual USB controller bridge is active on Port {string.Join(", ", ports)}. Close it to prevent double inputs or glitching.");
             };
+            _usbServer.MicAudioInProvider = dstStereo16 =>
+            {
+                bool muted = (_usbServer?.IsUacMicMuted ?? false) || _shortcuts.IsMicMuted;
+                _audio.ReadMicPcmStereo16(dstStereo16, muted);
+            };
+            _usbServer.AudioInActiveChanged += active =>
+            {
+                _stateDirty = true;
+                NovaLog.Info($"[P{SlotIndex + 1}] Wireless Bluetooth DualSense microphone {(active ? "activated (48 kHz Opus uplink)" : "standby")}.");
+            };
             _usbServer.StartListening(sessionCts.Token);
             if (_owner._settings.PreventDefaultAudioSteal)
                 _owner._audioGuard.SnapshotCurrentNonDualSenseDefaults();
@@ -1213,16 +1299,20 @@ public sealed class NovaBridgeController : IDisposable
                     bool vigemRumble = _vigem.IsActive && eff.EnableRumbleSynth && _audio.HasLegacyRumble;
                     bool hapticsStreaming = hdEnabled && (_audio.IsAudioActive || _audio.IsTestPulseActive || vigemRumble);
                     bool speakerActive = hdEnabled && allowSpk && _audio.IsSpeakerActive;
+                    bool micCaptureActive = _usbServer?.IsAudioInActive ?? false;
                     bool useCompact33 = preferCompact33 && !speakerActive;
                     _usingCompact33 = useCompact33;
 
-                    // Immediately push a 0x31 state report whenever haptics/speaker transitions ON or OFF so the
-                    // DualSense voice-coil DSP unmutes BEFORE the very first 0x39 packet (zero 450 ms blind window)!
-                    bool audioStateTransition = hapticsStreaming != _wasHapticsStreaming || speakerActive != _wasSpeakerActive;
+                    // Immediately push a 0x31 state report whenever haptics/speaker/mic transitions ON or OFF so the
+                    // DualSense voice-coil & mic DSP unmutes BEFORE the very first 0x39 packet (zero 450 ms blind window)!
+                    bool audioStateTransition = hapticsStreaming != _wasHapticsStreaming
+                        || speakerActive != _wasSpeakerActive
+                        || micCaptureActive != _wasMicCaptureActive;
                     if (audioStateTransition)
                     {
                         _wasHapticsStreaming = hapticsStreaming;
                         _wasSpeakerActive = speakerActive;
+                        _wasMicCaptureActive = micCaptureActive;
                         _stateDirty = true;
                     }
 
@@ -1300,7 +1390,8 @@ public sealed class NovaBridgeController : IDisposable
                             updatePlayerLeds: sendPlayerLeds,
                             updatePlayerLedBrightness: false,
                             instantPlayerLeds: !playerLedsChanged,
-                            unlockAudioPower: audioStateTransition);
+                            unlockAudioPower: audioStateTransition,
+                            micCaptureActive: micCaptureActive);
                         _bt.WriteReport(pkt31);
                         Interlocked.Increment(ref _diagTx31Count);
                     }
@@ -1345,6 +1436,25 @@ public sealed class NovaBridgeController : IDisposable
                         else if (sleepMs < -twoBlockMs * 2)
                             nextSendMs = sw.Elapsed.TotalMilliseconds;
                     }
+                    else if (micCaptureActive)
+                    {
+                        // Keep the DualSense Bluetooth duplex audio engine awake at 47 Hz with silent haptics
+                        // when Windows opens the microphone while no game haptics are playing!
+                        haptics128.Clear();
+                        opus1.Clear();
+                        opus2.Clear();
+                        var keepAlivePkt = DualSenseBtPackets.BuildBt39AudioReport(
+                            ref btSeq, ref blockCounter, haptics128, opus1, opus2,
+                            speakerActive: false, snapForAudio.HeadphonesPlugged);
+                        _bt.WriteReport(keepAlivePkt);
+
+                        nextSendMs += twoBlockMs;
+                        double sleepMs = nextSendMs - sw.Elapsed.TotalMilliseconds;
+                        if (sleepMs > 1.5)
+                            Thread.Sleep((int)sleepMs);
+                        else if (sleepMs < -twoBlockMs * 2)
+                            nextSendMs = sw.Elapsed.TotalMilliseconds;
+                    }
                     else
                     {
                         nextSendMs = sw.Elapsed.TotalMilliseconds;
@@ -1358,6 +1468,14 @@ public sealed class NovaBridgeController : IDisposable
             int crcDropCounter = 0;
             long lastHzTicks = Environment.TickCount64;
             long lastCrcLogTicks = 0;
+            long lastInputTimestamp = 0;
+            double prevIntervalMs = 0;
+            double winIntervalSumMs = 0;
+            double winIntervalMinMs = double.MaxValue;
+            double winIntervalMaxMs = 0;
+            double winJitterSumMs = 0;
+            int winIntervalCount = 0;
+            double ticksToMs = 1000.0 / Stopwatch.Frequency;
 
             try
             {
@@ -1376,12 +1494,13 @@ public sealed class NovaBridgeController : IDisposable
                     // 1) Report ID MUST be 0x31 and length >= 78 bytes.
                     // 2) Bit 1 (0x02) of byte 1 indicates a 100 Hz Bluetooth Opus microphone audio return packet that
                     //    DualSense firmware automatically multiplexes onto Report ID 0x31 whenever 0x39 audio/haptics
-                    //    streaming is active! Those packets carry valid CRC-32s with 71 bytes of Opus audio at [3..73]
-                    //    and MUST NEVER be parsed as controller HID inputs!
+                    //    or microphone capture is active! Decode its 71-byte Opus payload into the USB Mic pipeline
+                    //    when Windows has the microphone open, and NEVER let it reach HID controller input parsing!
                     // 3) IEEE CRC-32 (seed 0xA1) MUST match.
                     if (readBuf[0] == 0x31 && n >= 78 && (readBuf[1] & 0x02) != 0)
                     {
-                        // Valid Bluetooth Opus mic-audio return packet (expected at 100 Hz while 0x39 audio streams).
+                        if ((_usbServer?.IsAudioInActive ?? false) && Crc32DualSense.VerifyInputCrc(readBuf.AsSpan(0, 78)))
+                            _audio.PushBluetoothMicOpus(readBuf.AsSpan(3, 71));
                         continue;
                     }
 
@@ -1397,6 +1516,22 @@ public sealed class NovaBridgeController : IDisposable
                         }
                         continue;
                     }
+
+                    long packetTs = Stopwatch.GetTimestamp();
+                    if (lastInputTimestamp != 0)
+                    {
+                        double dtMs = (packetTs - lastInputTimestamp) * ticksToMs;
+                        if (dtMs > 0.05 && dtMs < 250.0)
+                        {
+                            winIntervalSumMs += dtMs;
+                            if (dtMs < winIntervalMinMs) winIntervalMinMs = dtMs;
+                            if (dtMs > winIntervalMaxMs) winIntervalMaxMs = dtMs;
+                            if (prevIntervalMs > 0) winJitterSumMs += Math.Abs(dtMs - prevIntervalMs);
+                            prevIntervalMs = dtMs;
+                            winIntervalCount++;
+                        }
+                    }
+                    lastInputTimestamp = packetTs;
 
                     if (!DualSenseInputState.TryParse(readBuf.AsSpan(0, n), out var parsed))
                         continue;
@@ -1424,6 +1559,34 @@ public sealed class NovaBridgeController : IDisposable
 
                     reportCounter++;
                     long now = Environment.TickCount64;
+
+                    if (_isStickCalibrating)
+                    {
+                        _stickCalSumLx += parsed.LeftStickX;
+                        _stickCalSumLy += parsed.LeftStickY;
+                        _stickCalSumRx += parsed.RightStickX;
+                        _stickCalSumRy += parsed.RightStickY;
+                        _stickCalSamples++;
+                        if (now >= _stickCalUntilTicks && _stickCalSamples >= 10)
+                        {
+                            int offLx = Math.Clamp((int)Math.Round(_stickCalSumLx / (double)_stickCalSamples) - 128, -32, 32);
+                            int offLy = Math.Clamp((int)Math.Round(_stickCalSumLy / (double)_stickCalSamples) - 128, -32, 32);
+                            int offRx = Math.Clamp((int)Math.Round(_stickCalSumRx / (double)_stickCalSamples) - 128, -32, 32);
+                            int offRy = Math.Clamp((int)Math.Round(_stickCalSumRy / (double)_stickCalSamples) - 128, -32, 32);
+                            _isStickCalibrating = false;
+                            _owner._settings.LeftStickCenterOffsetX = offLx;
+                            _owner._settings.LeftStickCenterOffsetY = offLy;
+                            _owner._settings.RightStickCenterOffsetX = offRx;
+                            _owner._settings.RightStickCenterOffsetY = offRy;
+                            _owner._settings.Save();
+                            _owner.NotifySettingsChanged();
+                            _lightbar.TriggerFlash(52, 211, 153, 350);
+                            _stateDirty = true;
+                            NovaLog.Info($"[P{SlotIndex + 1}] Stick center calibration complete (L: {offLx:+#;-#;0},{offLy:+#;-#;0} | R: {offRx:+#;-#;0},{offRy:+#;-#;0}).");
+                            _owner.NotificationRequested?.Invoke($"Player {SlotIndex + 1} stick centers calibrated!");
+                        }
+                    }
+
                     var eff = _owner._profiles.ResolveEffectiveSettings(_owner._settings, now);
 
                     // Desktop mouse/shortcuts run for the active desktop slot; RightStick gyro runs directly into this pad's USB HID stream!
@@ -1473,7 +1636,7 @@ public sealed class NovaBridgeController : IDisposable
                         _gyro.OutputStickX, _gyro.OutputStickY,
                         maskPsChordButtons: _shortcuts.ShouldSuppressPsChordInput) == 64)
                     {
-                        _usbServer.PushInputReport(usbBuf);
+                        _usbServer?.PushInputReport(usbBuf);
                         if (_vigem.IsActive)
                             _vigem.SubmitFromDualSenseUsb01(usbBuf);
                     }
@@ -1496,6 +1659,19 @@ public sealed class NovaBridgeController : IDisposable
                         _pollingHz = reportCounter;
                         reportCounter = 0;
                         lastHzTicks = now;
+
+                        if (winIntervalCount > 0)
+                        {
+                            Volatile.Write(ref _latencyAvgMs, winIntervalSumMs / winIntervalCount);
+                            Volatile.Write(ref _latencyMinMs, winIntervalMinMs);
+                            Volatile.Write(ref _latencyMaxMs, winIntervalMaxMs);
+                            Volatile.Write(ref _jitterMs, winIntervalCount > 1 ? winJitterSumMs / (winIntervalCount - 1) : 0.0);
+                        }
+                        winIntervalSumMs = 0;
+                        winIntervalMinMs = double.MaxValue;
+                        winIntervalMaxMs = 0;
+                        winJitterSumMs = 0;
+                        winIntervalCount = 0;
                     }
                 }
             }
@@ -1535,10 +1711,17 @@ public sealed class NovaBridgeController : IDisposable
                 EstimatedTimeRemaining = eta,
                 HeadphonesPlugged = st.HeadphonesPlugged,
                 PollingRateHz = _pollingHz,
+                InputLatencyAvgMs = Volatile.Read(ref _latencyAvgMs),
+                InputLatencyMinMs = Volatile.Read(ref _latencyMinMs),
+                InputLatencyMaxMs = Volatile.Read(ref _latencyMaxMs),
+                InputJitterMs = Volatile.Read(ref _jitterMs),
                 IsHapticsStreaming = _owner._settings.EnableAudioHaptics && (_audio.IsAudioActive || _audio.IsTestPulseActive),
                 IsSpeakerStreaming = _owner._settings.EnableAudioHaptics && _audio.IsSpeakerActive,
+                IsMicUsbOpen = _usbServer?.IsAudioInActive ?? false,
+                IsMicStreaming = (_usbServer?.IsAudioInActive ?? false) && _audio.IsMicReceiving,
+                MicPeak = _audio.MicPeak,
                 UsingCompact33Mode = _usingCompact33,
-                IsMicMuted = _shortcuts.IsMicMuted,
+                IsMicMuted = _shortcuts.IsMicMuted || (_usbServer?.IsUacMicMuted ?? false),
                 IdleSeconds = _shortcuts.IdleSeconds,
                 ActiveLightR = _activeR,
                 ActiveLightG = _activeG,
@@ -1554,6 +1737,7 @@ public sealed class NovaBridgeController : IDisposable
                 GyroOutputStickY = _gyro.OutputStickY,
                 HasExternalWriterConflict = _bt.HasExternalWriterConflict,
                 IsGyroCalibrating = _imuCal.IsDeskCalibrating,
+                IsStickCalibrating = _isStickCalibrating,
                 HasGyroFactoryCalibration = _imuCal.HasFactoryCalibration,
                 HasGyroDeskCalibration = _imuCal.HasDeskZeroing,
                 IsLoopbackHapticsActive = _owner._loopbackHaptics.IsRunning && !_audio.IsNativeAudioActive && _audio.IsAudioActive,

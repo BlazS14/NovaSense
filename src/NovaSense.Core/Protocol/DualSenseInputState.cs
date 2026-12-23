@@ -229,14 +229,19 @@ public sealed record DualSenseInputState
 
         if (shapingSettings != null)
         {
+            byte lx = (byte)Math.Clamp(usbOut[1] - shapingSettings.LeftStickCenterOffsetX, 0, 255);
+            byte ly = (byte)Math.Clamp(usbOut[2] - shapingSettings.LeftStickCenterOffsetY, 0, 255);
+            byte rx = (byte)Math.Clamp(usbOut[3] - shapingSettings.RightStickCenterOffsetX, 0, 255);
+            byte ry = (byte)Math.Clamp(usbOut[4] - shapingSettings.RightStickCenterOffsetY, 0, 255);
+
             (usbOut[1], usbOut[2]) = ShapeStick(
-                usbOut[1], usbOut[2],
+                lx, ly,
                 shapingSettings.LeftStickDeadzone,
                 shapingSettings.LeftStickAntiDeadzone,
                 shapingSettings.LeftStickCurve);
 
             (usbOut[3], usbOut[4]) = ShapeStick(
-                usbOut[3], usbOut[4],
+                rx, ry,
                 shapingSettings.RightStickDeadzone,
                 shapingSettings.RightStickAntiDeadzone,
                 shapingSettings.RightStickCurve);

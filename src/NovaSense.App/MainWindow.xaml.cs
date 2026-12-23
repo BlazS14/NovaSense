@@ -320,7 +320,9 @@ public partial class MainWindow : Window
             ? (snap.IsUsbAttached ? BrushGreen : BrushAmber)
             : BrushMuted;
         HeaderProfileText.Text = $"Profile: {snap.ActiveProfileName}";
-        HzBadgeText.Text = snap.IsConnected ? $"{snap.PollingRateHz} Hz" : "-- Hz";
+        HzBadgeText.Text = snap.IsConnected
+            ? (snap.InputLatencyAvgMs > 0.01 ? $"{snap.PollingRateHz} Hz • {snap.InputLatencyAvgMs:0.0} ms" : $"{snap.PollingRateHz} Hz")
+            : "-- Hz";
         HeaderPowerOffBtn.IsEnabled = snap.IsConnected;
 
         // Overview Card
@@ -379,15 +381,26 @@ public partial class MainWindow : Window
         BtBandwidthBadge.Text = $"BT: {snap.AudioBandwidthLabel}";
         MacSubtitleText.Text = snap.IsConnected ? snap.MacAddress : "";
 
-        // Gyro Calibration status readout
+        // Gyro & Stick Calibration status readouts
         if (GyroCalStatusText != null)
         {
             CalibrateGyroBtn.IsEnabled = snap.IsConnected && !snap.IsGyroCalibrating;
+            if (DiagCalibrateGyroBtn != null)
+                DiagCalibrateGyroBtn.IsEnabled = snap.IsConnected && !snap.IsGyroCalibrating;
             GyroCalStatusText.Text = !snap.IsConnected ? "Connect controller to calibrate"
                 : snap.IsGyroCalibrating ? "Calibrating… hold controller still on desk (1s)"
                 : snap.HasGyroDeskCalibration ? "Calibrated: Factory 0x05 + Desk Zeroed"
                 : snap.HasGyroFactoryCalibration ? "Factory 0x05 calibration active"
                 : "Uncalibrated (click to zero drift)";
+        }
+        if (CalibrateSticksBtn != null)
+        {
+            CalibrateSticksBtn.IsEnabled = snap.IsConnected && !snap.IsStickCalibrating;
+            DiagCalibrateSticksBtn.IsEnabled = snap.IsConnected && !snap.IsStickCalibrating;
+            var s = _bridge.Settings;
+            StickOffsetSummaryText.Text = snap.IsStickCalibrating
+                ? "Calibrating stick centers… leave both sticks untouched (0.5s)"
+                : $"Center offsets: L ({s.LeftStickCenterOffsetX:+#;-#;0}, {s.LeftStickCenterOffsetY:+#;-#;0}) • R ({s.RightStickCenterOffsetX:+#;-#;0}, {s.RightStickCenterOffsetY:+#;-#;0})";
         }
 
         // Lightbar & 5 Physical Player LED Preview (mirrors hardware breathing dimmer when charging!)
@@ -408,8 +421,14 @@ public partial class MainWindow : Window
         OverviewHapR.Value = snap.HapticsPeakRight * 100.0;
         OverviewSpkL.Value = snap.SpeakerPeakLeft * 100.0;
         OverviewSpkR.Value = snap.SpeakerPeakRight * 100.0;
-        OverviewMicBadge.Text = snap.IsMicMuted ? "Mic: MUTED (Orange LED)" : "Mic: Live";
-        OverviewMicBadge.Foreground = snap.IsMicMuted ? BrushOrange : BrushMutedText;
+        OverviewMicBadge.Text = snap.IsMicMuted
+            ? "Mic: MUTED (Orange LED)"
+            : snap.IsMicStreaming
+                ? "Mic: LIVE (48 kHz BT Opus)"
+                : snap.IsMicUsbOpen
+                    ? "Mic: Ready (BT Opus)"
+                    : "Mic: Standby";
+        OverviewMicBadge.Foreground = snap.IsMicMuted ? BrushOrange : (snap.IsMicStreaming ? BrushGreen : BrushMutedText);
         OverviewIdleBadge.Text = snap.IsConnected ? $"Idle: {snap.IdleSeconds}s" : "Idle: --";
 
         // Multi-Pad Bandwidth Meter & Foreground App
@@ -431,6 +450,32 @@ public partial class MainWindow : Window
         if (PageDiagnostics.Visibility == Visibility.Visible)
         {
             DiagTriggerSourceText.Text = snap.ActiveTriggerSource;
+            DiagPollHzText.Text = snap.IsConnected ? $"{snap.PollingRateHz} Hz" : "-- Hz";
+            if (snap.IsConnected && snap.InputLatencyAvgMs > 0.01)
+            {
+                DiagLatencyAvgText.Text = $"{snap.InputLatencyAvgMs:0.00} ms";
+                DiagLatencyAvgText.Foreground = snap.InputLatencyAvgMs < 6.0 ? BrushGreen
+                    : snap.InputLatencyAvgMs < 10.0 ? BrushCyan
+                    : snap.InputLatencyAvgMs < 16.0 ? BrushAmber
+                    : BrushRose;
+                DiagLatencyDetailText.Text = $"{snap.InputLatencyMinMs:0.0} / {snap.InputLatencyMaxMs:0.0} ms  •  ±{snap.InputJitterMs:0.00} ms";
+            }
+            else
+            {
+                DiagLatencyAvgText.Text = "-- ms";
+                DiagLatencyAvgText.Foreground = BrushMutedText;
+                DiagLatencyDetailText.Text = "-- / -- ms  •  ±-- ms";
+            }
+
+            DiagMicStateText.Text = snap.IsMicMuted ? "MUTED"
+                : snap.IsMicStreaming ? "LIVE (Opus)"
+                : snap.IsMicUsbOpen ? "Open"
+                : "Standby";
+            DiagMicStateText.Foreground = snap.IsMicMuted ? BrushOrange
+                : snap.IsMicStreaming ? BrushGreen
+                : BrushMutedText;
+            DiagMicVuBar.Value = snap.IsMicMuted ? 0 : Math.Min(100.0, snap.MicPeak * 140.0);
+
             if (snap.LiveInput != null)
                 UpdateDiagnosticsVisuals(snap.LiveInput, snap.GyroOutputStickX, snap.GyroOutputStickY);
         }
@@ -511,9 +556,11 @@ public partial class MainWindow : Window
     {
         var s = _bridge.Settings;
 
-        // Left stick: hollow raw dot + solid shaped dot (after Deadzone, Anti-Deadzone & Curve!)
+        // Left stick: hollow raw dot + solid shaped dot (after Center Calibration, Deadzone, Anti-Deadzone & Curve!)
+        byte calLx = (byte)Math.Clamp(input.LeftStickX - s.LeftStickCenterOffsetX, 0, 255);
+        byte calLy = (byte)Math.Clamp(input.LeftStickY - s.LeftStickCenterOffsetY, 0, 255);
         var (shapedLx, shapedLy) = NovaSense.Core.Protocol.DualSenseInputState.ShapeStick(
-            input.LeftStickX, input.LeftStickY, s.LeftStickDeadzone, s.LeftStickAntiDeadzone, s.LeftStickCurve);
+            calLx, calLy, s.LeftStickDeadzone, s.LeftStickAntiDeadzone, s.LeftStickCurve);
         Canvas.SetLeft(LeftRawDot, (input.LeftStickX / 255.0) * 104.0);
         Canvas.SetTop(LeftRawDot, (input.LeftStickY / 255.0) * 104.0);
         Canvas.SetLeft(LeftStickDot, (shapedLx / 255.0) * 102.0);
@@ -526,9 +573,11 @@ public partial class MainWindow : Window
         Canvas.SetLeft(LeftDzRing, (116 - lDzPx) / 2.0);
         Canvas.SetTop(LeftDzRing, (116 - lDzPx) / 2.0);
 
-        // Right stick: hollow raw dot + solid shaped dot (includes live RightStick gyro offset!)
+        // Right stick: hollow raw dot + solid shaped dot (includes Center Calibration + live RightStick gyro offset!)
+        byte calRx = (byte)Math.Clamp(input.RightStickX - s.RightStickCenterOffsetX, 0, 255);
+        byte calRy = (byte)Math.Clamp(input.RightStickY - s.RightStickCenterOffsetY, 0, 255);
         var (shapedRx, shapedRy) = NovaSense.Core.Protocol.DualSenseInputState.ShapeStick(
-            input.RightStickX, input.RightStickY, s.RightStickDeadzone, s.RightStickAntiDeadzone, s.RightStickCurve);
+            calRx, calRy, s.RightStickDeadzone, s.RightStickAntiDeadzone, s.RightStickCurve);
         if (gyroStickX != 0.0 || gyroStickY != 0.0)
         {
             double rx = (shapedRx - 128.0) / 127.5 + gyroStickX;
@@ -1082,6 +1131,20 @@ public partial class MainWindow : Window
         {
             GyroCalStatusText.Text = "Connect a DualSense controller first.";
         }
+    }
+
+    private void OnCalibrateSticksClick(object sender, RoutedEventArgs e)
+    {
+        if (!_bridge.CalibrateStickCenters())
+        {
+            StickOffsetSummaryText.Text = "Connect a DualSense controller first.";
+        }
+    }
+
+    private void OnResetSticksClick(object sender, RoutedEventArgs e)
+    {
+        _bridge.ResetStickCenterCalibration();
+        ApplyStatus(_bridge.CurrentStatus);
     }
 
     private void OnPowerSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)

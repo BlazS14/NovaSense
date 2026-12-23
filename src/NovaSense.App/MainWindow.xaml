@@ -508,7 +508,20 @@
                         <!-- Stick Deadzone & Curve Shaping -->
                         <Border Style="{StaticResource CardStyle}">
                             <StackPanel>
-                                <TextBlock Text="Analog Stick Deadzone &amp; Response Curves" Style="{StaticResource SectionTitle}" />
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Text="Analog Stick Deadzone, Center Calibration &amp; Curves" Style="{StaticResource SectionTitle}" Margin="0" />
+                                        <TextBlock x:Name="StickOffsetSummaryText" Text="Center offsets: L (0, 0) • R (0, 0)" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="CalibrateSticksBtn" Style="{StaticResource PrimaryButton}" Content="Calibrate Centers (0.5s)" Click="OnCalibrateSticksClick" Padding="11,5" Margin="0,0,6,0" ToolTip="Leave both analog sticks untouched and click to zero resting stick drift." />
+                                        <Button x:Name="ResetSticksBtn" Content="Reset" Click="OnResetSticksClick" Padding="10,5" ToolTip="Reset stick center calibration offsets back to 0." />
+                                    </StackPanel>
+                                </Grid>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
@@ -879,11 +892,47 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0" Margin="0,0,12,0">
-                                        <TextBlock Text="Live Stick Calibration, Trigger Test Bench &amp; Touchpad Inspector" Style="{StaticResource SectionTitle}" Margin="0" />
-                                        <TextBlock Text="Hollow dot = raw stick input • Solid dot = shaped output after deadzone &amp; curve • Dashed circle = deadzone." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    <StackPanel Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="Live Stick Calibration, Latency Meter &amp; Trigger Test Bench" Style="{StaticResource SectionTitle}" Margin="0" />
+                                        <TextBlock Text="Hollow dot = raw stick • Solid dot = calibrated &amp; shaped output • Dashed circle = deadzone." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="DiagCalibrateSticksBtn" Style="{StaticResource PrimaryButton}" Content="Calibrate Sticks" Click="OnCalibrateSticksClick" Padding="10,5" Margin="0,0,6,0" ToolTip="Leave both sticks untouched for 0.5s to zero resting stick drift." />
+                                        <Button x:Name="DiagResetSticksBtn" Content="Reset" Click="OnResetSticksClick" Padding="9,5" Margin="0,0,6,0" ToolTip="Reset stick center offsets to 0." />
+                                        <Button x:Name="DiagCalibrateGyroBtn" Content="Calibrate Gyro" Click="OnCalibrateGyroClick" Padding="10,5" ToolTip="Set controller flat on desk for 1s to zero resting gyro drift." />
                                     </StackPanel>
                                 </Grid>
+
+                                <!-- Live Bluetooth Latency (ms), Jitter & Wireless Microphone Telemetry Strip -->
+                                <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,12">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="95" />
+                                            <ColumnDefinition Width="115" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="195" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="BT POLLING" Style="{StaticResource MicroLabel}" />
+                                            <TextBlock x:Name="DiagPollHzText" Text="-- Hz" FontSize="15" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,2,0,0" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="AVG LATENCY" Style="{StaticResource MicroLabel}" />
+                                            <TextBlock x:Name="DiagLatencyAvgText" Text="-- ms" FontSize="15" FontWeight="Bold" Foreground="{StaticResource GreenBrush}" Margin="0,2,0,0" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" Margin="0,0,12,0">
+                                            <TextBlock Text="MIN / MAX • JITTER" Style="{StaticResource MicroLabel}" />
+                                            <TextBlock x:Name="DiagLatencyDetailText" Text="-- / -- ms  •  ±-- ms" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="3">
+                                            <Grid>
+                                                <TextBlock Text="WIRELESS MIC" Style="{StaticResource MicroLabel}" />
+                                                <TextBlock x:Name="DiagMicStateText" Text="Standby" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Right" />
+                                            </Grid>
+                                            <ProgressBar x:Name="DiagMicVuBar" Minimum="0" Maximum="100" Value="0" Height="8" Foreground="{StaticResource GreenBrush}" Margin="0,7,0,0" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
 
                                 <Grid>
                                     <Grid.ColumnDefinitions>

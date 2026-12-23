@@ -147,11 +147,12 @@ public static class DualSenseDescriptors
     public static byte[] BuildConfigDescriptor(ushort pid, bool realtime1000Hz)
     {
         var desc = (byte[])ConfigDescriptorBase.Clone();
-        // HID class descriptor wDescriptorLength sits at bytes 210..211 (after 09 21 11 01 00 01 22).
+        // HID class descriptor is bytes 204..212: [09 21 11 01 00 01 22 <lenLo> <lenHi>].
+        // Byte 210 MUST remain 0x22 (HID_REPORT_DESCRIPTOR); wDescriptorLength sits at bytes 211..212!
         if (pid == PidDualSenseEdge)
         {
-            desc[210] = (byte)(HidReportEdge.Length & 0xFF);
-            desc[211] = (byte)(HidReportEdge.Length >> 8);
+            desc[211] = (byte)(HidReportEdge.Length & 0xFF);
+            desc[212] = (byte)(HidReportEdge.Length >> 8);
         }
         // EP 0x84 bInterval sits at byte 219 (06 = 4ms/250Hz, 04 = 1ms/1000Hz in HS encoding 2^(bInterval-1)*125us).
         if (realtime1000Hz)

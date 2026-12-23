@@ -218,6 +218,10 @@ public sealed class NovaSettings
     public bool LightbarColorCalibration { get; set; } = true;
 
     // Stick Calibration & Shaping
+    public int LeftStickCenterOffsetX { get; set; } = 0;      // -32..+32 neutral drift offset
+    public int LeftStickCenterOffsetY { get; set; } = 0;
+    public int RightStickCenterOffsetX { get; set; } = 0;
+    public int RightStickCenterOffsetY { get; set; } = 0;
     public double LeftStickDeadzone { get; set; } = 0.0;      // 0..0.35
     public double RightStickDeadzone { get; set; } = 0.0;     // 0..0.35
     public double LeftStickAntiDeadzone { get; set; } = 0.0;  // 0..0.25
