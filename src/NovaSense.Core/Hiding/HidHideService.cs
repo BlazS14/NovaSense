@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 using NovaSense.Core.Logging;
 using NovaSense.Core.Native;
@@ -33,6 +34,59 @@ public sealed class HidHideService : IDisposable
     /// so running games cannot hijack the raw Bluetooth DualSense during the brief handoff window.
     /// </summary>
     public bool PreserveCloaksOnDispose { get; set; }
+
+    /// <summary>
+    /// Returns true if a HKLM\SYSTEM\CurrentControlSet\Enum\HID subkey name represents a paired
+    /// Bluetooth Sony DualSense (054C:0CE6) or DualSense Edge (054C:0DF2) HID device.
+    /// </summary>
+    public static bool IsPairedBluetoothDualSenseKey(string hidSubKeyName)
+    {
+        if (string.IsNullOrWhiteSpace(hidSubKeyName))
+            return false;
+
+        return hidSubKeyName.Contains("00001124-0000-1000-8000-00805F9B34FB", StringComparison.OrdinalIgnoreCase)
+               && hidSubKeyName.Contains("054C", StringComparison.OrdinalIgnoreCase)
+               && (hidSubKeyName.Contains("0CE6", StringComparison.OrdinalIgnoreCase)
+                   || hidSubKeyName.Contains("0DF2", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Pre-cloaks all paired Bluetooth DualSense / Edge HID instance IDs registered in Windows
+    /// BEFORE the controller is even turned on. Eliminates the DBT_DEVICEARRIVAL race where Steam
+    /// or a running game opens a raw Bluetooth write handle milliseconds before NovaSense cloaks it!
+    /// </summary>
+    public int PreCloakPairedBluetoothDualSenses()
+    {
+        int cloaked = 0;
+        try
+        {
+            using var hidRoot = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\HID");
+            if (hidRoot == null)
+                return 0;
+
+            foreach (string parentName in hidRoot.GetSubKeyNames())
+            {
+                if (!IsPairedBluetoothDualSenseKey(parentName))
+                    continue;
+
+                using var parentKey = hidRoot.OpenSubKey(parentName);
+                if (parentKey == null)
+                    continue;
+
+                foreach (string childName in parentKey.GetSubKeyNames())
+                {
+                    string instanceId = $@"HID\{parentName}\{childName}";
+                    if (CloakDevice(instanceId, "paired Bluetooth DualSense (pre-cloak)"))
+                        cloaked++;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            NovaLog.Warn($"Pre-cloak scan warning: {ex.Message}");
+        }
+        return cloaked;
+    }
 
     public bool CloakDevice(string instanceId, string reason = "raw Bluetooth DualSense")
     {

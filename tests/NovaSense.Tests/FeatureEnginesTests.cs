@@ -759,5 +759,11 @@ public sealed class FeatureEnginesTests
         var orphan = NovaSense.Core.Diagnostics.DriverHealthChecker.EvaluateHidHideState(false, 2, false);
         Assert.False(orphan.Installed);
         Assert.False(orphan.NeedsReboot);
+
+        // Pre-cloak registry key matcher identifies BT DualSense & Edge, ignores wired USB & non-Sony HID
+        Assert.True(NovaSense.Core.Hiding.HidHideService.IsPairedBluetoothDualSenseKey("{00001124-0000-1000-8000-00805f9b34fb}_VID&0002054c_PID&0ce6"));
+        Assert.True(NovaSense.Core.Hiding.HidHideService.IsPairedBluetoothDualSenseKey("{00001124-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&0DF2"));
+        Assert.False(NovaSense.Core.Hiding.HidHideService.IsPairedBluetoothDualSenseKey("VID_054C&PID_0CE6&MI_03"));
+        Assert.False(NovaSense.Core.Hiding.HidHideService.IsPairedBluetoothDualSenseKey("{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&0b13"));
     }
 }

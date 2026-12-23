@@ -185,6 +185,8 @@ public sealed class NovaBridgeController : IDisposable
 
         if (_settings.PreventDefaultAudioSteal)
             _audioGuard.SnapshotCurrentNonDualSenseDefaults();
+        if (_settings.EnableHidHide)
+            _hidHide.PreCloakPairedBluetoothDualSenses();
         _deviceMonitor = new DeviceChangeMonitor(NotifyDeviceTopologyChanged);
         _cts = new CancellationTokenSource();
         _discoveryLoop = Task.Run(() => DiscoveryLoopAsync(_cts.Token), _cts.Token);
