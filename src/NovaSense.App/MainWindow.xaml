@@ -761,14 +761,20 @@
                                     <Grid Margin="0,6,0,8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="10" />
-                                            <ColumnDefinition Width="110" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="125" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="86" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0">
-                                            <TextBlock Text="Mute Button Behavior" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                            <TextBlock Text="Mic / PTT Behavior" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
                                             <ComboBox x:Name="MicModeCombo" SelectionChanged="OnShortcutSettingChanged" />
                                         </StackPanel>
-                                        <StackPanel Grid.Column="2" x:Name="PttKeyPanel">
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Trigger Button" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                            <ComboBox x:Name="MicTriggerCombo" SelectionChanged="OnShortcutSettingChanged" ToolTip="Choose DualSense Mute button or DualSense Edge back paddles (L4/R4) / Fn buttons for Push-to-Talk or Mic Mute." />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="4" x:Name="PttKeyPanel">
                                             <TextBlock Text="PTT Key" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
                                             <ComboBox x:Name="PttKeyCombo" SelectionChanged="OnShortcutSettingChanged" />
                                         </StackPanel>
@@ -777,7 +783,8 @@
                                     <TextBlock Text="Orange Mute LED Style" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
                                     <ComboBox x:Name="MicLedStyleCombo" SelectionChanged="OnShortcutSettingChanged" Margin="0,0,0,10" />
 
-                                    <CheckBox x:Name="MediaShortcutsCheck" Content="Enable Couch Media &amp; Volume Shortcuts" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" Margin="0,0,0,8" />
+                                    <CheckBox x:Name="MediaShortcutsCheck" Content="Enable Couch Media &amp; Volume Shortcuts" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" Margin="0,0,0,4" />
+                                    <CheckBox x:Name="EdgeProfileLockShortcutsCheck" Content="Lock DualSense Edge Profile Switching (Fn + Face)" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" Margin="0,0,0,8" ToolTip="Prevents accidental onboard profile changes when binding Edge FnL/FnR buttons to custom PC hotkeys or Push-to-Talk." />
 
                                     <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10">
                                         <StackPanel>
@@ -923,35 +930,42 @@
                                     </StackPanel>
                                 </Grid>
 
-                                <!-- Live Bluetooth Latency (ms), Jitter & Wireless Microphone Telemetry Strip -->
+                                <!-- Live Bluetooth Latency (ms), Jitter, Wireless Mic & Hardware Firmware Strip -->
                                 <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,12">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="95" />
-                                            <ColumnDefinition Width="115" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="195" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0">
-                                            <TextBlock Text="BT POLLING" Style="{StaticResource MicroLabel}" />
-                                            <TextBlock x:Name="DiagPollHzText" Text="-- Hz" FontSize="15" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,2,0,0" />
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1">
-                                            <TextBlock Text="AVG LATENCY" Style="{StaticResource MicroLabel}" />
-                                            <TextBlock x:Name="DiagLatencyAvgText" Text="-- ms" FontSize="15" FontWeight="Bold" Foreground="{StaticResource GreenBrush}" Margin="0,2,0,0" />
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="2" Margin="0,0,12,0">
-                                            <TextBlock Text="MIN / MAX • JITTER" Style="{StaticResource MicroLabel}" />
-                                            <TextBlock x:Name="DiagLatencyDetailText" Text="-- / -- ms  •  ±-- ms" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="3">
-                                            <Grid>
-                                                <TextBlock Text="WIRELESS MIC" Style="{StaticResource MicroLabel}" />
-                                                <TextBlock x:Name="DiagMicStateText" Text="Standby" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Right" />
-                                            </Grid>
-                                            <ProgressBar x:Name="DiagMicVuBar" Minimum="0" Maximum="100" Value="0" Height="8" Foreground="{StaticResource GreenBrush}" Margin="0,7,0,0" />
-                                        </StackPanel>
-                                    </Grid>
+                                    <StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="95" />
+                                                <ColumnDefinition Width="115" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="195" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="BT POLLING" Style="{StaticResource MicroLabel}" />
+                                                <TextBlock x:Name="DiagPollHzText" Text="-- Hz" FontSize="15" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1">
+                                                <TextBlock Text="AVG LATENCY" Style="{StaticResource MicroLabel}" />
+                                                <TextBlock x:Name="DiagLatencyAvgText" Text="-- ms" FontSize="15" FontWeight="Bold" Foreground="{StaticResource GreenBrush}" Margin="0,2,0,0" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2" Margin="0,0,12,0">
+                                                <TextBlock Text="MIN / MAX • JITTER" Style="{StaticResource MicroLabel}" />
+                                                <TextBlock x:Name="DiagLatencyDetailText" Text="-- / -- ms  •  ±-- ms" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="3">
+                                                <Grid>
+                                                    <TextBlock Text="WIRELESS MIC" Style="{StaticResource MicroLabel}" />
+                                                    <TextBlock x:Name="DiagMicStateText" Text="Standby" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Right" />
+                                                </Grid>
+                                                <ProgressBar x:Name="DiagMicVuBar" Minimum="0" Maximum="100" Value="0" Height="8" Foreground="{StaticResource GreenBrush}" Margin="0,7,0,0" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,8,0,6" />
+                                        <Grid>
+                                            <TextBlock Text="HARDWARE &amp; FIRMWARE (0x20)" Style="{StaticResource MicroLabel}" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="DiagFirmwareInfoText" Text="Connect controller to read board revision &amp; firmware" FontSize="11.5" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        </Grid>
+                                    </StackPanel>
                                 </Border>
 
                                 <Grid>
@@ -1165,6 +1179,7 @@
                                     <CheckBox x:Name="PreventAudioStealCheck" Content="Prevent DualSense from Stealing Windows Default Audio/Mic" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="XInputFallbackCheck" Content="Enable Xbox 360 (XInput) Fallback via ViGEmBus" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="SpoofEdgeCheck" Content="Spoof DualSense Edge as Standard DualSense (0x0CE6)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
+                                    <CheckBox x:Name="BlockEdgeProfileSwitchCheck" Content="Lock DualSense Edge Onboard Profile Switching (Fn + Face)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="HidHideCheck" Content="Cloak Raw Bluetooth Pads via HidHide" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="RealtimeHzCheck" Content="Request 1000 Hz Virtual USB Polling (reconnect)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="AutoStartCheck" Content="Start Automatically with Windows" Checked="OnAutoStartChanged" Unchecked="OnAutoStartChanged" />

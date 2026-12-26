@@ -36,11 +36,11 @@ public sealed unsafe class DualSenseBtSession : IDisposable
     /// </summary>
     public bool HasExternalWriterConflict { get; }
     public Dictionary<byte, byte[]> CachedFeatures { get; } = new();
-    public ushort FirmwareVersion { get; private set; }
-    public string FirmwareDate { get; private set; } = "";
-    public string FirmwareDisplayLabel => FirmwareVersion > 0
-        ? (string.IsNullOrEmpty(FirmwareDate) ? $"FW 0x{FirmwareVersion:X4}" : $"FW 0x{FirmwareVersion:X4} ({FirmwareDate})")
-        : "";
+    public DualSenseFirmwareInfo? Firmware { get; private set; }
+    public ushort FirmwareVersion => Firmware?.UpdateVersion ?? 0;
+    public string FirmwareDate => Firmware?.BuildDate ?? "";
+    public string FirmwareDisplayLabel => Firmware?.ShortLabel ?? "";
+    public string FirmwareDetailedLabel => Firmware?.DetailedLabel ?? "";
 
     public bool IsEdge => ProductId == DualSenseDescriptors.PidDualSenseEdge;
 
@@ -244,10 +244,9 @@ public sealed unsafe class DualSenseBtSession : IDisposable
             if (feat != null)
             {
                 CachedFeatures[id] = feat;
-                if (id == 0x20 && feat.Length >= 46)
+                if (id == 0x20)
                 {
-                    FirmwareVersion = (ushort)(feat[44] | (feat[45] << 8));
-                    FirmwareDate = ParseAsciiField(feat, 1, 11);
+                    Firmware = DualSenseFirmwareInfo.ParseFeature20(feat, IsEdge);
                 }
             }
             else
@@ -255,21 +254,6 @@ public sealed unsafe class DualSenseBtSession : IDisposable
                 NovaLog.Warn($"BT Feature 0x{id:X2} read failed (err {Marshal.GetLastWin32Error()}); using hardware default.");
             }
         }
-    }
-
-    private static string ParseAsciiField(byte[] data, int offset, int maxLen)
-    {
-        if (offset >= data.Length) return "";
-        int end = Math.Min(data.Length, offset + maxLen);
-        var chars = new char[end - offset];
-        int len = 0;
-        for (int i = offset; i < end; i++)
-        {
-            byte b = data[i];
-            if (b == 0) break;
-            if (b >= 32 && b < 127) chars[len++] = (char)b;
-        }
-        return new string(chars, 0, len).Trim();
     }
 
     public int ReadReport(byte[] buffer, uint timeoutMs = 50)

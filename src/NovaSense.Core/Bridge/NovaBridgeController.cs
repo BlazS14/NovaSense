@@ -22,6 +22,8 @@ public sealed record ControllerSlotSnapshot
     public string ControllerName { get; init; } = "Disconnected";
     public string MacAddress { get; init; } = "";
     public string FirmwareInfo { get; init; } = "";
+    public string FirmwareDetailedInfo { get; init; } = "";
+    public bool IsEdgeController { get; init; }
     public int BatteryPercent { get; init; }
     public bool IsCharging { get; init; }
     public bool IsFull { get; init; }
@@ -74,6 +76,8 @@ public sealed record BridgeStatusSnapshot
     public string ControllerName { get; init; } = "Disconnected";
     public string MacAddress { get; init; } = "";
     public string FirmwareInfo { get; init; } = "";
+    public string FirmwareDetailedInfo { get; init; } = "";
+    public bool IsEdgeController { get; init; }
     public int BatteryPercent { get; init; }
     public bool IsCharging { get; init; }
     public bool IsFull { get; init; }
@@ -336,6 +340,20 @@ public sealed class NovaBridgeController : IDisposable
     {
         var slot = GetSlotOrFirst(slotIndex ?? _selectedSlotIndex);
         slot?.FlashLightbar(r, g, b, durationMs);
+    }
+
+    public HashSet<string> GetActiveVirtualSerials()
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        lock (_slotsLock)
+        {
+            for (int i = 0; i < MaxSupportedSlots; i++)
+            {
+                if (_slots[i] != null && !string.IsNullOrEmpty(_slots[i]!.SerialKey))
+                    set.Add(_slots[i]!.SerialKey);
+            }
+        }
+        return set;
     }
 
     public bool PowerOffSlot(int? slotIndex = null)
@@ -654,6 +672,8 @@ public sealed class NovaBridgeController : IDisposable
             ControllerName = primarySnap?.ControllerName ?? "Searching for DualSense…",
             MacAddress = primarySnap?.MacAddress ?? "",
             FirmwareInfo = primarySnap?.FirmwareInfo ?? "",
+            FirmwareDetailedInfo = primarySnap?.FirmwareDetailedInfo ?? "",
+            IsEdgeController = primarySnap?.IsEdgeController ?? false,
             BatteryPercent = primarySnap?.BatteryPercent ?? 0,
             IsCharging = primarySnap?.IsCharging ?? false,
             IsFull = primarySnap?.IsFull ?? false,
@@ -843,6 +863,7 @@ public sealed class NovaBridgeController : IDisposable
         private bool _wasMicCaptureActive;
         private bool _wasHeadphonesPlugged;
         private int _lastTriggerIntensityPercent = 100;
+        private bool? _lastEdgeProfileLockSent;
         private byte? _gameSpeakerVolume;
         private byte? _gameAudioControl2;
         private int _diagUrbCount;
@@ -1359,17 +1380,20 @@ public sealed class NovaBridgeController : IDisposable
                     bool headphonesChanged = curSnapForRate.HeadphonesPlugged != _wasHeadphonesPlugged;
                     bool needHeadphonesPrimer = speakerActive && curSnapForRate.HeadphonesPlugged && (!_wasSpeakerActive || headphonesChanged);
                     bool triggerIntensityChanged = eff.AdaptiveTriggerIntensityPercent != _lastTriggerIntensityPercent;
+                    bool edgeLockChanged = _bt.IsEdge && (_lastEdgeProfileLockSent != eff.BlockEdgeProfileSwitching);
                     bool audioStateTransition = hapticsStreaming != _wasHapticsStreaming
                         || speakerActive != _wasSpeakerActive
                         || micCaptureActive != _wasMicCaptureActive
                         || headphonesChanged;
-                    if (audioStateTransition || triggerIntensityChanged)
+                    if (audioStateTransition || triggerIntensityChanged || edgeLockChanged)
                     {
                         _wasHapticsStreaming = hapticsStreaming;
                         _wasSpeakerActive = speakerActive;
                         _wasMicCaptureActive = micCaptureActive;
                         _wasHeadphonesPlugged = curSnapForRate.HeadphonesPlugged;
                         _lastTriggerIntensityPercent = eff.AdaptiveTriggerIntensityPercent;
+                        if (edgeLockChanged)
+                            _lastEdgeProfileLockSent = eff.BlockEdgeProfileSwitching;
                         _stateDirty = true;
                     }
 
@@ -1467,7 +1491,9 @@ public sealed class NovaBridgeController : IDisposable
                             speakerManualGain: eff.SpeakerManualGain,
                             closeSpeakerRoute: speakerClosed,
                             adaptiveTriggerIntensityPercent: eff.AdaptiveTriggerIntensityPercent,
-                            updateTriggerMotorPower: triggerIntensityChanged);
+                            updateTriggerMotorPower: triggerIntensityChanged,
+                            updateEdgeProfileLock: edgeLockChanged,
+                            blockEdgeProfileSwitching: eff.BlockEdgeProfileSwitching);
                         _bt.WriteReport(pkt31);
                         Interlocked.Increment(ref _diagTx31Count);
                     }
@@ -1814,6 +1840,8 @@ public sealed class NovaBridgeController : IDisposable
                     : "DualSense Wireless",
                 MacAddress = _bt.MacFormatted,
                 FirmwareInfo = _bt.FirmwareDisplayLabel,
+                FirmwareDetailedInfo = _bt.FirmwareDetailedLabel,
+                IsEdgeController = _bt.IsEdge,
                 BatteryPercent = st.BatteryPercent,
                 IsCharging = st.IsCharging,
                 IsFull = st.IsBatteryFull,

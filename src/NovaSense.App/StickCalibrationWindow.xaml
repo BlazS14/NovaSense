@@ -153,9 +153,10 @@
 
                 <!-- Mode Selector Pills -->
                 <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,12">
-                    <RadioButton x:Name="TabCenterRadio" GroupName="CalTab" Content="1. Guided Center Calibration" IsChecked="True" Checked="OnTabChanged" Margin="0,0,8,0" Padding="12,6" />
-                    <RadioButton x:Name="TabRangeRadio" GroupName="CalTab" Content="2. 360° Outer Range Calibration" Checked="OnTabChanged" Margin="0,0,8,0" Padding="12,6" />
-                    <RadioButton x:Name="TabFineTuneRadio" GroupName="CalTab" Content="3. Fine-Tune &amp; Circularity" Checked="OnTabChanged" Padding="12,6" />
+                    <RadioButton x:Name="TabCenterRadio" GroupName="CalTab" Content="1. Guided Center" IsChecked="True" Checked="OnTabChanged" Margin="0,0,8,0" Padding="11,6" />
+                    <RadioButton x:Name="TabRangeRadio" GroupName="CalTab" Content="2. 360° Outer Range" Checked="OnTabChanged" Margin="0,0,8,0" Padding="11,6" />
+                    <RadioButton x:Name="TabFineTuneRadio" GroupName="CalTab" Content="3. Fine-Tune &amp; Circularity" Checked="OnTabChanged" Margin="0,0,8,0" Padding="11,6" />
+                    <RadioButton x:Name="TabUsbNvsRadio" GroupName="CalTab" Content="4. Wired USB Hardware NVS" Checked="OnTabChanged" Padding="11,6" />
                 </StackPanel>
 
                 <!-- TAB 1: Guided 5-Point Center Calibration -->
@@ -314,6 +315,47 @@
                             </StackPanel>
                         </Border>
                     </Grid>
+                </ScrollViewer>
+
+                <!-- TAB 4: Wired USB Hardware NVS Calibration Helper -->
+                <ScrollViewer Grid.Row="1" x:Name="PanelUsbNvs" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <!-- Edge Write-Protection Warning Banner (shown automatically when Edge is detected) -->
+                        <Border x:Name="NvsEdgeWarnBanner" Visibility="Collapsed" Background="#2B1C14" BorderBrush="#B45309" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,10">
+                            <TextBlock Text="DualSense Edge Detected: Sony hardware write-protects Edge removable stick modules. Permanent NVS flash saves are blocked without a PCB mod—use Tabs 1–3 instead for permanent wireless Edge calibration!"
+                                       FontSize="11.5" Foreground="#FCD34D" TextWrapping="Wrap" />
+                        </Border>
+
+                        <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Text="Sony Factory NVS Calibration (Wired USB-C Required)" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" />
+                                        <TextBlock x:Name="NvsDeviceStatusText" Text="Plug a Standard DualSense (0x0CE6) via USB-C and click Scan Wired USB." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="Scan Wired USB" Style="{StaticResource PrimaryButton}" Click="OnScanWiredUsbClick" Padding="12,6" VerticalAlignment="Center" />
+                                </Grid>
+
+                                <WrapPanel Margin="0,0,0,8">
+                                    <Button x:Name="NvsCenterBeginBtn" Content="1. Start HW Center" Click="OnNvsCenterBeginClick" IsEnabled="False" Padding="10,5" Margin="0,0,6,6" />
+                                    <Button x:Name="NvsCenterSampleBtn" Content="2. Sample Center" Click="OnNvsCenterSampleClick" IsEnabled="False" Padding="10,5" Margin="0,0,6,6" />
+                                    <Button x:Name="NvsCenterEndBtn" Content="3. Commit Center" Click="OnNvsCenterEndClick" IsEnabled="False" Padding="10,5" Margin="0,0,14,6" />
+
+                                    <Button x:Name="NvsRangeBeginBtn" Content="Start HW 360° Range" Click="OnNvsRangeBeginClick" IsEnabled="False" Padding="10,5" Margin="0,0,6,6" />
+                                    <Button x:Name="NvsRangeEndBtn" Content="Finish HW Range" Click="OnNvsRangeEndClick" IsEnabled="False" Padding="10,5" Margin="0,0,14,6" />
+
+                                    <Button x:Name="NvsSaveFlashBtn" Style="{StaticResource DangerButton}" Content="Save Permanently to Flash (NVS)" Click="OnNvsSaveFlashClick" IsEnabled="False" Padding="11,5" Margin="0,0,0,6" ToolTip="Unlocks and re-locks DualSense NVS flash to persist hardware center/range calibration inside the controller." />
+                                </WrapPanel>
+
+                                <TextBlock x:Name="NvsLogText" Text="Optional advanced tool: standard DualSense controllers can store center &amp; range calibration directly inside controller flash via USB-C (like dualshock-tools). Wireless calibration in Tabs 1–3 never touches controller flash."
+                                           FontSize="11.5" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
                 </ScrollViewer>
             </Grid>
         </Border>

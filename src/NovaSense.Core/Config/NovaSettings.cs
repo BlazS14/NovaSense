@@ -75,6 +75,15 @@ public enum MicButtonMode
     Disabled
 }
 
+public enum MicTriggerSource
+{
+    MuteButton,
+    EdgeLeftPaddle,
+    EdgeRightPaddle,
+    EdgeFnLeft,
+    EdgeFnRight
+}
+
 public enum PushToTalkKeyChoice
 {
     F13,
@@ -249,6 +258,7 @@ public sealed class NovaSettings
     public bool EnableRumbleSynth { get; set; } = true;
     public bool EnableXInputFallback { get; set; } = false; // Virtual Xbox 360 (XInput) via ViGEmBus for older games
     public bool SpoofEdgeAsStandardDualSense { get; set; } = false; // Present DualSense Edge (0x0DF2) as Standard DualSense (0x0CE6) for games that only whitelist 0x0CE6
+    public bool BlockEdgeProfileSwitching { get; set; } = false; // Lock DualSense Edge onboard Fn+Face profile switching so Fn buttons can act as pure PC hotkeys
     public bool LowBatteryAlert { get; set; } = true;
     public int LowBatteryThresholdPercent { get; set; } = 20;
     public bool AutoStartWithWindows { get; set; } = false;
@@ -327,6 +337,7 @@ public sealed class NovaSettings
     public bool EnableMediaShortcuts { get; set; } = true; // PS + D-Pad / Cross / Create
     public bool SyncWindowsMicMute { get; set; } = true;
     public MicButtonMode MicButtonMode { get; set; } = MicButtonMode.ToggleWindowsMic;
+    public MicTriggerSource MicTriggerButton { get; set; } = MicTriggerSource.MuteButton;
     public PushToTalkKeyChoice PushToTalkKey { get; set; } = PushToTalkKeyChoice.F13;
     public MicMuteLedStyle MicMuteLedStyle { get; set; } = MicMuteLedStyle.SolidWhenMuted;
     public bool EnableCustomKeybinds { get; set; } = true;

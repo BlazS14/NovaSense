@@ -6,6 +6,7 @@ using System.Windows.Threading;
 using Color = System.Windows.Media.Color;
 using Point = System.Windows.Point;
 using NovaSense.Core.Bridge;
+using NovaSense.Core.Calibration;
 using NovaSense.Core.Config;
 using NovaSense.Core.Logging;
 using NovaSense.Core.Native;
@@ -59,6 +60,10 @@ public partial class StickCalibrationWindow : Window
     private bool _isRangeRecording;
     private double _recMinLx = 255, _recMaxLx = 0, _recMinLy = 255, _recMaxLy = 0;
     private double _recMinRx = 255, _recMaxRx = 0, _recMinRy = 255, _recMaxRy = 0;
+
+    // Wired USB Hardware NVS Calibration state
+    private WiredDualSenseDevice? _selectedWiredDevice;
+    private int _nvsCenterSamplesTaken;
 
     private static readonly (string Glyph, string Title, string Instruction)[] CenterSteps =
     [
@@ -386,6 +391,9 @@ public partial class StickCalibrationWindow : Window
         PanelCenter.Visibility = TabCenterRadio.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PanelRange.Visibility = TabRangeRadio.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PanelFineTune.Visibility = TabFineTuneRadio.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PanelUsbNvs.Visibility = TabUsbNvsRadio.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        if (TabUsbNvsRadio.IsChecked == true && _selectedWiredDevice == null)
+            ScanWiredUsbDevices();
     }
 
     // ==================== TAB 1: GUIDED 5-POINT CENTER WIZARD ====================
@@ -659,5 +667,146 @@ public partial class StickCalibrationWindow : Window
     {
         _bridge.Settings.Save();
         Close();
+    }
+
+    // ==================== TAB 4: WIRED USB HARDWARE NVS CALIBRATION ====================
+
+    private void OnScanWiredUsbClick(object sender, RoutedEventArgs e) => ScanWiredUsbDevices();
+
+    private void ScanWiredUsbDevices()
+    {
+        var exclude = _bridge.GetActiveVirtualSerials();
+        var wired = DualSenseUsbNvsCalibrator.FindPhysicalWiredDualSenses(exclude);
+        if (wired.Count == 0)
+        {
+            _selectedWiredDevice = null;
+            NvsEdgeWarnBanner.Visibility = Visibility.Collapsed;
+            NvsDeviceStatusText.Text = "No physical USB-C DualSense detected. Plug your controller into a USB port (not just Bluetooth) and click Scan Wired USB.";
+            SetNvsButtonsState(connected: false, isEdge: false);
+            return;
+        }
+
+        _selectedWiredDevice = wired[0];
+        bool isEdge = _selectedWiredDevice.IsEdge;
+        NvsEdgeWarnBanner.Visibility = isEdge ? Visibility.Visible : Visibility.Collapsed;
+
+        string nvsNote = "";
+        using (var sess = DualSenseUsbNvsCalibrator.TryOpen(_selectedWiredDevice.DevicePath, _selectedWiredDevice.ProductId))
+        {
+            if (sess != null)
+            {
+                var st = sess.QueryNvsStatus();
+                if (st.Ok) nvsNote = $" • NVS: {st.Message}";
+            }
+        }
+
+        NvsDeviceStatusText.Text = $"Found: {_selectedWiredDevice.DisplayName}{nvsNote}";
+        SetNvsButtonsState(connected: true, isEdge: isEdge);
+        NvsLogText.Text = isEdge
+            ? "Edge detected: temporary RAM tests can be triggered, but permanent flash writes are locked by Sony hardware. Use Tabs 1–3 for permanent wireless calibration!"
+            : "Ready! Run HW Center (Begin → Sample 4–5x → Commit) and/or HW 360° Range (Start → rotate both sticks → Finish), then click Save Permanently to Flash.";
+    }
+
+    private void SetNvsButtonsState(bool connected, bool isEdge)
+    {
+        NvsCenterBeginBtn.IsEnabled = connected;
+        NvsCenterSampleBtn.IsEnabled = false;
+        NvsCenterEndBtn.IsEnabled = false;
+        NvsRangeBeginBtn.IsEnabled = connected;
+        NvsRangeEndBtn.IsEnabled = false;
+        NvsSaveFlashBtn.IsEnabled = connected && !isEdge;
+    }
+
+    private void RunNvsAction(Func<DualSenseUsbNvsSession, NvsOpResult> action, Action<NvsOpResult>? onResult = null)
+    {
+        if (_selectedWiredDevice == null)
+        {
+            NvsLogText.Text = "No wired USB-C DualSense selected. Click Scan Wired USB first.";
+            return;
+        }
+        using var sess = DualSenseUsbNvsCalibrator.TryOpen(_selectedWiredDevice.DevicePath, _selectedWiredDevice.ProductId);
+        if (sess == null)
+        {
+            NvsLogText.Text = "Could not open wired USB DualSense handle. Unplug/replug USB-C or close other controller tools and retry.";
+            return;
+        }
+        var res = action(sess);
+        NvsLogText.Text = res.Ok ? $"✓ {res.Message}" : $"⚠ {res.Message}";
+        onResult?.Invoke(res);
+    }
+
+    private void OnNvsCenterBeginClick(object sender, RoutedEventArgs e)
+    {
+        _nvsCenterSamplesTaken = 0;
+        RunNvsAction(s => s.BeginCenterCalibration(), res =>
+        {
+            if (res.Ok)
+            {
+                NvsCenterSampleBtn.IsEnabled = true;
+                NvsCenterEndBtn.IsEnabled = false;
+            }
+        });
+    }
+
+    private void OnNvsCenterSampleClick(object sender, RoutedEventArgs e)
+    {
+        RunNvsAction(s => s.SampleCenterCalibration(), res =>
+        {
+            if (res.Ok)
+            {
+                _nvsCenterSamplesTaken++;
+                NvsLogText.Text = $"✓ Hardware center sample #{_nvsCenterSamplesTaken} captured! Move sticks to another corner, release gently, and Sample again (or click Commit Center).";
+                NvsCenterEndBtn.IsEnabled = true;
+            }
+        });
+    }
+
+    private void OnNvsCenterEndClick(object sender, RoutedEventArgs e)
+    {
+        RunNvsAction(s => s.EndCenterCalibration(), res =>
+        {
+            if (res.Ok)
+            {
+                NvsCenterSampleBtn.IsEnabled = false;
+                NvsCenterEndBtn.IsEnabled = false;
+                ClearCircularityTraces();
+            }
+        });
+    }
+
+    private void OnNvsRangeBeginClick(object sender, RoutedEventArgs e)
+    {
+        ClearCircularityTraces();
+        RunNvsAction(s => s.BeginRangeCalibration(), res =>
+        {
+            if (res.Ok)
+                NvsRangeEndBtn.IsEnabled = true;
+        });
+    }
+
+    private void OnNvsRangeEndClick(object sender, RoutedEventArgs e)
+    {
+        RunNvsAction(s => s.EndRangeCalibration(), res =>
+        {
+            if (res.Ok)
+            {
+                NvsRangeEndBtn.IsEnabled = false;
+                ClearCircularityTraces();
+            }
+        });
+    }
+
+    private void OnNvsSaveFlashClick(object sender, RoutedEventArgs e)
+    {
+        var confirm = System.Windows.MessageBox.Show(
+            this,
+            "Write the current hardware stick calibration permanently into your Standard DualSense controller's internal NVS flash memory?\n\nMake sure you completed Center and/or 360° Range calibration cleanly first.",
+            "Confirm Permanent Hardware NVS Save",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes)
+            return;
+
+        RunNvsAction(s => s.SavePermanentlyToNvs());
     }
 }

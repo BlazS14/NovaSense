@@ -128,7 +128,9 @@ public static class DualSenseBtPackets
         int speakerManualGain = 2,
         bool closeSpeakerRoute = false,
         int adaptiveTriggerIntensityPercent = 100,
-        bool updateTriggerMotorPower = false)
+        bool updateTriggerMotorPower = false,
+        bool updateEdgeProfileLock = false,
+        bool blockEdgeProfileSwitching = false)
     {
         var pkt = new byte[BtStateReportLength];
         pkt[0] = 0x31;
@@ -243,6 +245,14 @@ public static class DualSenseBtPackets
             pkt[3 + 1] |= 0x02;
             pkt[3 + 6] = 0x00;
             pkt[3 + 9] |= 0x10; // MUTE_MICROPHONE
+        }
+
+        if (updateEdgeProfileLock)
+        {
+            // DualSense Edge (0x0DF2): valid_flag2 bit 0x40 enables profile-switching control;
+            // byte 40 = 0x80 locks onboard Fn+Face profile switching, 0x00 allows normal switching.
+            pkt[3 + 38] |= 0x40;
+            pkt[3 + 40] = blockEdgeProfileSwitching ? (byte)0x80 : (byte)0x00;
         }
 
         if (muteLedMode.HasValue)

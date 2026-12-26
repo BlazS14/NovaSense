@@ -94,6 +94,7 @@ public partial class MainWindow : Window
         GyroOutputCombo.ItemsSource = Enum.GetValues<GyroOutputMode>();
         GyroActivationCombo.ItemsSource = Enum.GetValues<GyroActivationMode>();
         MicModeCombo.ItemsSource = Enum.GetValues<MicButtonMode>();
+        MicTriggerCombo.ItemsSource = Enum.GetValues<MicTriggerSource>();
         PttKeyCombo.ItemsSource = Enum.GetValues<PushToTalkKeyChoice>();
         MicLedStyleCombo.ItemsSource = Enum.GetValues<MicMuteLedStyle>();
         MultiPadPolicyCombo.ItemsSource = Enum.GetValues<MultiPadAudioPolicy>();
@@ -284,11 +285,13 @@ public partial class MainWindow : Window
             LowBatteryAlertCheck.IsChecked = s.LowBatteryAlert;
             SyncMicCheck.IsChecked = s.SyncWindowsMicMute;
             MicModeCombo.SelectedItem = s.MicButtonMode;
+            MicTriggerCombo.SelectedItem = s.MicTriggerButton;
             PttKeyCombo.SelectedItem = s.PushToTalkKey;
             PttKeyPanel.IsEnabled = s.MicButtonMode == MicButtonMode.PushToTalkKey;
             PttKeyPanel.Opacity = s.MicButtonMode == MicButtonMode.PushToTalkKey ? 1.0 : 0.45;
             MicLedStyleCombo.SelectedItem = s.MicMuteLedStyle;
             MediaShortcutsCheck.IsChecked = s.EnableMediaShortcuts;
+            EdgeProfileLockShortcutsCheck.IsChecked = s.BlockEdgeProfileSwitching;
             CustomKeybindsCheck.IsChecked = s.EnableCustomKeybinds;
             RebuildKeybindList();
 
@@ -308,6 +311,7 @@ public partial class MainWindow : Window
             PreventAudioStealCheck.IsChecked = s.PreventDefaultAudioSteal;
             XInputFallbackCheck.IsChecked = s.EnableXInputFallback;
             SpoofEdgeCheck.IsChecked = s.SpoofEdgeAsStandardDualSense;
+            BlockEdgeProfileSwitchCheck.IsChecked = s.BlockEdgeProfileSwitching;
             HidHideCheck.IsChecked = s.EnableHidHide;
             RealtimeHzCheck.IsChecked = s.Realtime1000Hz;
             AutoStartCheck.IsChecked = autoStart;
@@ -493,6 +497,11 @@ public partial class MainWindow : Window
                 : snap.IsMicStreaming ? BrushGreen
                 : BrushMutedText;
             DiagMicVuBar.Value = snap.IsMicMuted ? 0 : Math.Min(100.0, snap.MicPeak * 140.0);
+            DiagFirmwareInfoText.Text = !snap.IsConnected
+                ? "Connect controller to read board revision & firmware"
+                : !string.IsNullOrEmpty(snap.FirmwareDetailedInfo)
+                    ? snap.FirmwareDetailedInfo
+                    : $"{snap.ControllerName} • MAC {snap.MacAddress}";
 
             if (snap.LiveInput != null)
                 UpdateDiagnosticsVisuals(snap.LiveInput, snap.GyroOutputStickX, snap.GyroOutputStickY);
@@ -1210,14 +1219,19 @@ public partial class MainWindow : Window
         s.EnablePowerOffChord = PowerOffChordCheck.IsChecked == true;
         s.SyncWindowsMicMute = SyncMicCheck.IsChecked == true;
         if (MicModeCombo.SelectedItem is MicButtonMode mm) s.MicButtonMode = mm;
+        if (MicTriggerCombo.SelectedItem is MicTriggerSource mt) s.MicTriggerButton = mt;
         if (PttKeyCombo.SelectedItem is PushToTalkKeyChoice pk) s.PushToTalkKey = pk;
         PttKeyPanel.IsEnabled = s.MicButtonMode == MicButtonMode.PushToTalkKey;
         PttKeyPanel.Opacity = s.MicButtonMode == MicButtonMode.PushToTalkKey ? 1.0 : 0.45;
         if (MicLedStyleCombo.SelectedItem is MicMuteLedStyle st) s.MicMuteLedStyle = st;
         s.EnableMediaShortcuts = MediaShortcutsCheck.IsChecked == true;
+        s.BlockEdgeProfileSwitching = EdgeProfileLockShortcutsCheck.IsChecked == true;
         s.EnableCustomKeybinds = CustomKeybindsCheck.IsChecked == true;
         s.Save();
+        _loading = true;
         QuickMicSyncCheck.IsChecked = s.SyncWindowsMicMute;
+        BlockEdgeProfileSwitchCheck.IsChecked = s.BlockEdgeProfileSwitching;
+        _loading = false;
         _bridge.NotifySettingsChanged();
     }
 
@@ -1494,6 +1508,7 @@ public partial class MainWindow : Window
         }
         s.EnableXInputFallback = wantXInput;
         s.SpoofEdgeAsStandardDualSense = SpoofEdgeCheck.IsChecked == true;
+        s.BlockEdgeProfileSwitching = BlockEdgeProfileSwitchCheck.IsChecked == true;
         s.EnableHidHide = HidHideCheck.IsChecked == true;
         s.Realtime1000Hz = RealtimeHzCheck.IsChecked == true;
         s.LowBatteryAlert = LowBatteryAlertCheck.IsChecked == true;
@@ -1504,6 +1519,7 @@ public partial class MainWindow : Window
         QuickAudioHapticsCheck.IsChecked = s.EnableAudioHaptics;
         QuickAudioToHapticsCheck.IsChecked = s.AudioToHapticsEnabled;
         QuickXInputCheck.IsChecked = s.EnableXInputFallback;
+        EdgeProfileLockShortcutsCheck.IsChecked = s.BlockEdgeProfileSwitching;
         _loading = false;
         _bridge.NotifySettingsChanged();
     }

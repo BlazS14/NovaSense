@@ -390,7 +390,7 @@ public sealed class ShortcutsAndPowerEngine
             _prevPsCreate = psCreate;
         }
 
-        // 5. DualSense Mute Button Modes (Toggle, Push-to-Talk Windows Mic, Push-to-Mute, Push-to-Talk Key)
+        // 5. Mic / Push-to-Talk Button Modes (Mute Button OR Edge Back Paddles L4/R4 / FnL / FnR!)
         var micMode = ResolveMicMode(settings);
         if (micMode != _lastMicMode)
         {
@@ -408,14 +408,16 @@ public sealed class ShortcutsAndPowerEngine
             _lastMicMode = micMode;
         }
 
-        bool muteChordBusy = input.TouchpadButton || input.L1 || input.R1;
-        if (input.MuteButton && muteChordBusy)
+        bool usingMuteBtn = settings.MicTriggerButton == MicTriggerSource.MuteButton;
+        bool micTriggerDown = IsMicTriggerPressed(input, settings.MicTriggerButton);
+        bool muteChordBusy = usingMuteBtn && (input.TouchpadButton || input.L1 || input.R1);
+        if (usingMuteBtn && micTriggerDown && muteChordBusy)
             _muteUsedInChord = true;
 
         switch (micMode)
         {
             case MicButtonMode.ToggleWindowsMic:
-                if (_prevMute && !input.MuteButton)
+                if (_prevMute && !micTriggerDown)
                 {
                     if (!_muteUsedInChord && _actions.TryToggleMicMute(out bool newMuted))
                     {
@@ -436,30 +438,30 @@ public sealed class ShortcutsAndPowerEngine
                 break;
 
             case MicButtonMode.PushToTalkWindowsMic:
-                // Hold Mute button to talk (unmuted while held, muted on release!)
-                bool wantMuted = !(input.MuteButton && !muteChordBusy);
+                // Hold configured button to talk (unmuted while held, muted on release!)
+                bool wantMuted = !(micTriggerDown && !muteChordBusy);
                 if (wantMuted != _isMicMuted && _actions.TrySetMicMute(wantMuted))
                 {
                     _isMicMuted = wantMuted;
                     MicMuteChanged?.Invoke(wantMuted);
                 }
-                if (!input.MuteButton) _muteUsedInChord = false;
+                if (!micTriggerDown) _muteUsedInChord = false;
                 break;
 
             case MicButtonMode.PushToMuteWindowsMic:
-                // Hold Mute button to temporarily mute (unmuted when released!)
-                bool wantTempMute = input.MuteButton && !muteChordBusy;
+                // Hold configured button to temporarily mute (unmuted when released!)
+                bool wantTempMute = micTriggerDown && !muteChordBusy;
                 if (wantTempMute != _isMicMuted && _actions.TrySetMicMute(wantTempMute))
                 {
                     _isMicMuted = wantTempMute;
                     MicMuteChanged?.Invoke(wantTempMute);
                 }
-                if (!input.MuteButton) _muteUsedInChord = false;
+                if (!micTriggerDown) _muteUsedInChord = false;
                 break;
 
             case MicButtonMode.PushToTalkKey:
-                // Hold virtual Push-to-Talk key (e.g. F13 / V / T / RightCtrl) while Mute button is held!
-                bool wantKeyDown = input.MuteButton && !muteChordBusy;
+                // Hold virtual Push-to-Talk key (e.g. F13 / V / T / RightCtrl) while configured button is held!
+                bool wantKeyDown = micTriggerDown && !muteChordBusy;
                 if (wantKeyDown && !_pttKeyHeld)
                 {
                     _heldPttKey = settings.PushToTalkKey;
@@ -474,18 +476,27 @@ public sealed class ShortcutsAndPowerEngine
                     _isMicMuted = true;
                     MicMuteChanged?.Invoke(true);
                 }
-                if (!input.MuteButton) _muteUsedInChord = false;
+                if (!micTriggerDown) _muteUsedInChord = false;
                 break;
 
             default:
                 ReleasePttIfHeld();
-                if (!input.MuteButton) _muteUsedInChord = false;
+                if (!micTriggerDown) _muteUsedInChord = false;
                 break;
         }
 
         ShouldSuppressPsChordInput = input.PsButton && (psPartnerDown || _psUsedInChord);
-        _prevMute = input.MuteButton;
+        _prevMute = micTriggerDown;
     }
+
+    public static bool IsMicTriggerPressed(DualSenseInputState input, MicTriggerSource src) => src switch
+    {
+        MicTriggerSource.EdgeLeftPaddle => input.LeftPaddle,
+        MicTriggerSource.EdgeRightPaddle => input.RightPaddle,
+        MicTriggerSource.EdgeFnLeft => input.FnLeft,
+        MicTriggerSource.EdgeFnRight => input.FnRight,
+        _ => input.MuteButton
+    };
 
     private bool TryAcquireOsShortcutSlot(long nowTicks)
     {

@@ -1,6 +1,7 @@
 using Concentus;
 using Concentus.Enums;
 using NovaSense.Core.Audio;
+using NovaSense.Core.Calibration;
 using NovaSense.Core.Config;
 using NovaSense.Core.Features;
 using NovaSense.Core.Protocol;
@@ -842,5 +843,48 @@ public sealed class ProtocolTests
         BitConverter.TryWriteBytes(bad05.AsSpan(21, 2), (short)540);
         var imu = new ImuCalibration();
         Assert.False(imu.LoadFromFeature05(bad05));
+    }
+
+    [Fact]
+    public void EdgeProfileLockFirmware20ParserAndUsbNvsFraming_MatchHardwareSpec()
+    {
+        // 1. DualSense Edge Profile-Switch Lock sets valid_flag2 bit 0x40 and byte 40 = 0x80 (locked) / 0x00 (unlocked)
+        var empty47 = new byte[47];
+        byte seq = 1;
+        var locked = DualSenseBtPackets.BuildBt31StateReport(
+            empty47, ref seq, hapticsStreaming: false, speakerActive: false, headphonesPlugged: false,
+            0, 0, 0, 0, applyCustomLights: false, updateEdgeProfileLock: true, blockEdgeProfileSwitching: true);
+        Assert.Equal(0x40, locked[3 + 38] & 0x40);
+        Assert.Equal(0x80, locked[3 + 40]);
+
+        var unlocked = DualSenseBtPackets.BuildBt31StateReport(
+            empty47, ref seq, hapticsStreaming: false, speakerActive: false, headphonesPlugged: false,
+            0, 0, 0, 0, applyCustomLights: false, updateEdgeProfileLock: true, blockEdgeProfileSwitching: false);
+        Assert.Equal(0x40, unlocked[3 + 38] & 0x40);
+        Assert.Equal(0x00, unlocked[3 + 40]);
+
+        // 2. Feature 0x20 parser decodes board model (BDM-010..060X), build date, and update version
+        var fwDs5 = DualSenseFirmwareInfo.ParseFeature20(DualSenseDescriptors.FallbackFeature20DualSense, isEdge: false);
+        Assert.NotNull(fwDs5);
+        Assert.Equal("BDM-040", DualSenseFirmwareInfo.DecodeBoardModel(0x00000600));
+        Assert.Equal("BDM-050", DualSenseFirmwareInfo.DecodeBoardModel(0x00000700));
+        Assert.False(string.IsNullOrEmpty(fwDs5!.BuildDate));
+
+        var fwEdge = DualSenseFirmwareInfo.ParseFeature20(DualSenseDescriptors.FallbackFeature20Edge, isEdge: true);
+        Assert.NotNull(fwEdge);
+        Assert.Equal("DualSense Edge", fwEdge!.BoardModel);
+        Assert.Contains("Sep 19 2025", fwEdge.BuildDate);
+
+        // 3. USB NVS calibration command packets & response header verifier
+        var nvsBeginCenter = DualSenseUsbNvsCalibrator.BuildNvsCommandReport(0x82, 1, 1, 1);
+        Assert.Equal(64, nvsBeginCenter.Length);
+        Assert.Equal(0x82, nvsBeginCenter[0]);
+        Assert.Equal(1, nvsBeginCenter[1]);
+        Assert.Equal(1, nvsBeginCenter[2]);
+        Assert.Equal(1, nvsBeginCenter[3]);
+
+        Assert.True(DualSenseUsbNvsCalibrator.MatchesCalibrationResponse([0x83, 0x01, 0x01, 0x01], 0x83010101));
+        Assert.True(DualSenseUsbNvsCalibrator.MatchesCalibrationResponse([0x83, 0x01, 0x02, 0x02], 0x83010202));
+        Assert.False(DualSenseUsbNvsCalibrator.MatchesCalibrationResponse([0x83, 0x01, 0x01, 0xFF], 0x83010102));
     }
 }

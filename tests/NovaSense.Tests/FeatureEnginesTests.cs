@@ -766,4 +766,34 @@ public sealed class FeatureEnginesTests
         Assert.False(NovaSense.Core.Hiding.HidHideService.IsPairedBluetoothDualSenseKey("VID_054C&PID_0CE6&MI_03"));
         Assert.False(NovaSense.Core.Hiding.HidHideService.IsPairedBluetoothDualSenseKey("{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&0b13"));
     }
+
+    [Fact]
+    public void ShortcutsAndPowerEngine_SupportsEdgeBackPaddlesForPushToTalkAndKeybinds()
+    {
+        var actions = new FakeActions();
+        var engine = new ShortcutsAndPowerEngine(actions);
+        var s = new NovaSettings
+        {
+            SyncWindowsMicMute = true,
+            MicButtonMode = MicButtonMode.PushToTalkKey,
+            MicTriggerButton = MicTriggerSource.EdgeLeftPaddle,
+            PushToTalkKey = PushToTalkKeyChoice.F14,
+            EnableCustomKeybinds = true,
+            Keybinds = [new ControllerKeybind { Chord = ControllerChord.EdgeRightPaddle, Action = KeybindAction.AltTab, Enabled = true }]
+        };
+
+        // Standard Mute button must NOT trigger PTT when EdgeLeftPaddle is selected
+        engine.Process(new DualSenseInputState { MuteButton = true }, s, 1000);
+        Assert.Empty(actions.PttKeyEvents);
+
+        // Holding Edge Left Back Paddle (L4) triggers F14 Push-to-Talk down/up
+        engine.Process(new DualSenseInputState { LeftPaddle = true }, s, 1100);
+        engine.Process(new DualSenseInputState { LeftPaddle = false }, s, 1200);
+        Assert.Contains((PushToTalkKeyChoice.F14, true), actions.PttKeyEvents);
+        Assert.Contains((PushToTalkKeyChoice.F14, false), actions.PttKeyEvents);
+
+        // Pressing Edge Right Back Paddle (R4) fires bound Alt+Tab keybind
+        engine.Process(new DualSenseInputState { RightPaddle = true }, s, 1300);
+        Assert.Contains(KeybindAction.AltTab, actions.ExecutedKeybinds);
+    }
 }
