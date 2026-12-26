@@ -250,6 +250,7 @@ public sealed class NovaSettings
     public bool PreventDefaultAudioSteal { get; set; } = true;
     public bool EnableAudioHaptics { get; set; } = true;
     public double HapticsGain { get; set; } = 1.00; // 0.50..2.50 (50%..250% wireless HD haptics intensity)
+    public int SpeakerVolumePercent { get; set; } = 100; // 0..100 controller speaker volume (0 = muted, never affects haptics or 3.5mm headphones)
     public bool SpeakerGainAuto { get; set; } = true; // Honor game speaker volume & preamp gain (as over USB)
     public int SpeakerManualGain { get; set; } = 2;   // 1..7 manual speaker preamp gain when SpeakerGainAuto is OFF (2 = clean +6 dB stock)
     public bool HeadphonesOnlyAudio { get; set; } = false; // Mute controller speaker; route audio only to 3.5mm headset jack
@@ -418,6 +419,7 @@ public sealed class NovaSettings
         TcpPort = Math.Clamp(TcpPort, 1024, 65000);
         MaxControllers = Math.Clamp(MaxControllers, 1, 5);
         HapticsGain = Math.Clamp(HapticsGain, 0.50, 2.50);
+        SpeakerVolumePercent = Math.Clamp(SpeakerVolumePercent, 0, 100);
         SpeakerManualGain = Math.Clamp(SpeakerManualGain, 1, 7);
         AudioToHapticsGain = Math.Clamp(AudioToHapticsGain, 0.30, 2.50);
         LightbarBrightness = Math.Clamp(LightbarBrightness, 0, 100);

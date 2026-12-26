@@ -952,5 +952,23 @@ public sealed class ProtocolTests
         pipeline.PushInterleaved4ChPcm(ditherPcm);
         Assert.False(pipeline.IsAudioActive);
         Assert.False(pipeline.IsSpeakerActive);
+
+        // 3. Controller Speaker Volume (0..100%) smooth perceptual curve & 0% hardware mute (headphones unaffected)
+        Assert.Equal(0f, HapticsAudioPipeline.SpeakerVolumePercentToLinear(0));
+        Assert.Equal(1f, HapticsAudioPipeline.SpeakerVolumePercentToLinear(100));
+        float halfVol = HapticsAudioPipeline.SpeakerVolumePercentToLinear(50);
+        Assert.InRange(halfVol, 0.30f, 0.45f);
+
+        var empty47 = new byte[47];
+        var mutedSpk = DualSenseBtPackets.BuildBt31StateReport(
+            empty47, ref seq, hapticsStreaming: true, speakerActive: true, headphonesPlugged: false,
+            0, 0, 0, 0, applyCustomLights: false, speakerVolumePercent: 0);
+        Assert.Equal(0x00, mutedSpk[3 + 5]);
+        Assert.Equal(0x00, mutedSpk[3 + 7] & 0x38);
+
+        var hpWithZeroSpk = DualSenseBtPackets.BuildBt31StateReport(
+            empty47, ref seq, hapticsStreaming: true, speakerActive: true, headphonesPlugged: true,
+            0, 0, 0, 0, applyCustomLights: false, speakerVolumePercent: 0);
+        Assert.Equal(0x7F, hpWithZeroSpk[3 + 4]); // 3.5mm headphones remain full volume
     }
 }

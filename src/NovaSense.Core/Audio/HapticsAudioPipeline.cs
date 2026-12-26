@@ -266,6 +266,17 @@ public sealed class HapticsAudioPipeline
         Interlocked.Exchange(ref _lastNativeAudioTicks, 0);
     }
 
+    /// <summary>
+    /// Converts a 0..100% controller speaker volume setting into a smooth perceptual linear multiplier (0.0..1.0).
+    /// </summary>
+    public static float SpeakerVolumePercentToLinear(int speakerVolumePercent)
+    {
+        int clamped = Math.Clamp(speakerVolumePercent, 0, 100);
+        if (clamped <= 0) return 0f;
+        if (clamped >= 100) return 1f;
+        return MathF.Pow(clamped / 100f, 1.4f);
+    }
+
     public void PushInterleaved4ChPcm(ReadOnlySpan<byte> pcmBytes, float speakerGainLinear = 1.0f)
     {
         // Each 4-channel 16-bit frame is 8 bytes: [spkL, spkR, hapL, hapR].

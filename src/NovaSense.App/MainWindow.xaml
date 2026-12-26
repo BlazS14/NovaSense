@@ -48,6 +48,7 @@
                     <RadioButton x:Name="NavOverview" Style="{StaticResource NavRadioButton}" Tag="&#xE80F;" Content="Overview" IsChecked="True" Checked="OnNavChecked" />
                     <RadioButton x:Name="NavLightbar" Style="{StaticResource NavRadioButton}" Tag="&#xE790;" Content="Lightbar &amp; LEDs" Checked="OnNavChecked" />
                     <RadioButton x:Name="NavTriggers" Style="{StaticResource NavRadioButton}" Tag="&#xE7FC;" Content="Triggers &amp; Sticks" Checked="OnNavChecked" />
+                    <RadioButton x:Name="NavAudio" Style="{StaticResource NavRadioButton}" Tag="&#xE767;" Content="Speaker &amp; Mic" Checked="OnNavChecked" />
                     <RadioButton x:Name="NavTouchpad" Style="{StaticResource NavRadioButton}" Tag="&#xE962;" Content="Touchpad &amp; Gyro" Checked="OnNavChecked" />
                     <RadioButton x:Name="NavShortcuts" Style="{StaticResource NavRadioButton}" Tag="&#xE7E8;" Content="Shortcuts &amp; Power" Checked="OnNavChecked" />
                     <RadioButton x:Name="NavProfiles" Style="{StaticResource NavRadioButton}" Tag="&#xE71D;" Content="Profiles &amp; Multi-Pad" Checked="OnNavChecked" />
@@ -316,7 +317,7 @@
                                     <ProgressBar x:Name="OverviewSpkL" Minimum="0" Maximum="100" Value="0" Height="7" Foreground="{StaticResource GreenBrush}" Margin="0,0,0,5" />
                                     <ProgressBar x:Name="OverviewSpkR" Minimum="0" Maximum="100" Value="0" Height="7" Foreground="{StaticResource GreenBrush}" Margin="0,0,0,12" />
 
-                                    <Grid Margin="0,0,0,8">
+                                    <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
@@ -329,20 +330,8 @@
                                         <Button Grid.Column="3" Content="Test" Click="OnTestHapticsClick" Padding="10,4" ToolTip="Send a crisp Left → Right → Both HD haptics pulse to test strength" />
                                     </Grid>
 
-                                    <Grid Margin="0,0,0,6">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="34" />
-                                        </Grid.ColumnDefinitions>
-                                        <CheckBox Grid.Column="0" x:Name="SpeakerGainAutoCheck" Content="Auto Speaker Gain" Margin="0,0,10,0" VerticalAlignment="Center" Checked="OnSpeakerAudioOptionChanged" Unchecked="OnSpeakerAudioOptionChanged" ToolTip="When ON, honors each game's native speaker volume &amp; preamp gain. Uncheck to set manual preamp gain (1–7)." />
-                                        <Slider Grid.Column="1" x:Name="SpeakerGainSlider" Minimum="1" Maximum="7" TickFrequency="1" IsSnapToTickEnabled="True" Value="4" ValueChanged="OnSpeakerGainSliderChanged" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="2" x:Name="SpeakerGainVal" Text="Auto" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                                    </Grid>
-                                    <CheckBox x:Name="HeadphonesOnlyCheck" Content="Headphones-Only Mode (mute controller speaker; play only via 3.5mm jack)" FontSize="11.5" Margin="0,0,0,8" Checked="OnSpeakerAudioOptionChanged" Unchecked="OnSpeakerAudioOptionChanged" />
-
                                     <Grid>
-                                        <TextBlock x:Name="OverviewMicBadge" Text="Mic: Active" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="OverviewMicBadge" Text="Mic: Standby" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
                                         <TextBlock x:Name="OverviewIdleBadge" Text="Idle: 0s" FontSize="12" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                     </Grid>
                                 </StackPanel>
@@ -599,7 +588,181 @@
                         </Border>
                     </StackPanel>
 
-                    <!-- ==================== PAGE 4: TOUCHPAD & GYRO ==================== -->
+                    <!-- ==================== PAGE 4: SPEAKER & MIC ==================== -->
+                    <StackPanel x:Name="PageAudio" Visibility="Collapsed">
+                        <Grid Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="16" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Controller Speaker & 3.5mm Headset Card -->
+                            <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Controller Speaker &amp; 3.5mm Headset" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" x:Name="AudioJackStatusText" Text="Internal Speaker" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" VerticalAlignment="Center" />
+                                    </Grid>
+
+                                    <TextBlock Text="Adjust the built-in DualSense speaker volume independently without affecting HD haptics or 3.5mm headphones." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,12" />
+
+                                    <!-- Live Speaker Output VU -->
+                                    <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,5">
+                                                <TextBlock Text="SPEAKER / HEADSET STREAM (48 kHz OPUS)" Style="{StaticResource MicroLabel}" />
+                                                <TextBlock x:Name="AudioSpeakerStreamText" Text="Standby" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Right" />
+                                            </Grid>
+                                            <ProgressBar x:Name="AudioSpkL" Minimum="0" Maximum="100" Value="0" Height="6" Foreground="{StaticResource GreenBrush}" Margin="0,0,0,4" />
+                                            <ProgressBar x:Name="AudioSpkR" Minimum="0" Maximum="100" Value="0" Height="6" Foreground="{StaticResource GreenBrush}" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Controller Speaker Volume (0-100%) -->
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="110" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="52" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Speaker Volume" FontSize="12" Foreground="{StaticResource TextPrimary}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <Slider Grid.Column="1" x:Name="SpeakerVolumeSlider" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="False" Value="100" ValueChanged="OnSpeakerVolumeSliderChanged" VerticalAlignment="Center" ToolTip="Scales the controller's built-in speaker volume (0% = muted, 100% = full). Never affects HD haptics or 3.5mm headphones." />
+                                        <TextBlock Grid.Column="2" x:Name="SpeakerVolumeVal" Text="100%" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                    </Grid>
+
+                                    <!-- Auto / Manual Speaker Preamp Gain -->
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="40" />
+                                        </Grid.ColumnDefinitions>
+                                        <CheckBox Grid.Column="0" x:Name="SpeakerGainAutoCheck" Content="Auto Preamp Gain" Margin="0,0,10,0" VerticalAlignment="Center" Checked="OnSpeakerAudioOptionChanged" Unchecked="OnSpeakerAudioOptionChanged" ToolTip="When ON, honors each game's speaker volume &amp; preamp gain (falling back to Sony's clean +6 dB stock level). Uncheck to set manual hardware preamp gain (1–7)." />
+                                        <Slider Grid.Column="1" x:Name="SpeakerGainSlider" Minimum="1" Maximum="7" TickFrequency="1" IsSnapToTickEnabled="True" Value="2" ValueChanged="OnSpeakerGainSliderChanged" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" x:Name="SpeakerGainVal" Text="Auto" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                    </Grid>
+
+                                    <CheckBox x:Name="HeadphonesOnlyCheck" Content="Headphones-Only Mode (mute controller speaker; play only via 3.5mm jack)" FontSize="11.5" Margin="0,0,0,6" Checked="OnSpeakerAudioOptionChanged" Unchecked="OnSpeakerAudioOptionChanged" />
+                                    <CheckBox x:Name="PreventAudioStealCheck" Content="Prevent DualSense from Stealing Windows Default Audio &amp; Mic" FontSize="11.5" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" ToolTip="Automatically restores your speakers/headset and microphone whenever the virtual USB DualSense connects." />
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Wireless Microphone & Mute Button Card -->
+                            <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="Wireless Microphone &amp; Mute Button" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" x:Name="AudioMicSourceText" Text="Built-in Array" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    </Grid>
+
+                                    <TextBlock Text="Streams the DualSense built-in or 3.5mm TRRS headset mic wirelessly over Bluetooth Opus whenever Windows apps record from it." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,12" />
+
+                                    <!-- Live Mic Input VU -->
+                                    <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,5">
+                                                <TextBlock Text="WIRELESS MICROPHONE INPUT (48 kHz OPUS)" Style="{StaticResource MicroLabel}" />
+                                                <TextBlock x:Name="AudioMicStateText" Text="Standby" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}" HorizontalAlignment="Right" />
+                                            </Grid>
+                                            <ProgressBar x:Name="AudioMicVuBar" Minimum="0" Maximum="100" Value="0" Height="8" Foreground="{StaticResource GreenBrush}" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <CheckBox x:Name="SyncMicCheck" Content="Enable DualSense Mute Button / Paddle Mic Control" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" Margin="0,0,0,8" />
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="125" />
+                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="86" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Mic / PTT Behavior" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                            <ComboBox x:Name="MicModeCombo" SelectionChanged="OnShortcutSettingChanged" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Trigger Button" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                            <ComboBox x:Name="MicTriggerCombo" SelectionChanged="OnShortcutSettingChanged" ToolTip="Choose DualSense Mute button or DualSense Edge back paddles (L4/R4) / Fn buttons for Push-to-Talk or Mic Mute." />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="4" x:Name="PttKeyPanel">
+                                            <TextBlock Text="PTT Key" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                            <ComboBox x:Name="PttKeyCombo" SelectionChanged="OnShortcutSettingChanged" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <TextBlock Text="Orange Mute LED Style" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
+                                    <ComboBox x:Name="MicLedStyleCombo" SelectionChanged="OnShortcutSettingChanged" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Wireless HD Haptics & Audio-to-Haptics Card -->
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="Wireless HD Haptics &amp; Audio-to-Haptics Engine" Style="{StaticResource SectionTitle}" Margin="0" />
+                                        <TextBlock Text="Streams native 48 kHz game haptics at 3 kHz stereo over Bluetooth, with optional WASAPI bass fallback for non-DualSense games." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Style="{StaticResource PrimaryButton}" Content="Test HD Haptics" Click="OnTestHapticsClick" Padding="14,6" VerticalAlignment="Center" />
+                                </Grid>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="20" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0">
+                                        <CheckBox x:Name="AudioHapticsCheck" Content="Enable Wireless HD Haptics &amp; Controller Speaker" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" Margin="0,0,0,6" />
+                                        <CheckBox x:Name="RumbleSynthCheck" Content="Synthesize Legacy Rumble as 58/155 Hz HD Haptics" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" Margin="0,0,0,8" />
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="105" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="46" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Haptics Boost" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                            <Slider Grid.Column="1" x:Name="AudioHapticsGainSlider" Minimum="0.50" Maximum="2.50" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="1.00" ValueChanged="OnHapticsGainChanged" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="2" x:Name="AudioHapticsGainVal" Text="100%" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="2">
+                                        <CheckBox x:Name="AudioToHapticsCheck" Content="Game Audio → HD Haptics Fallback (WASAPI Loopback)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" Margin="0,0,0,8" ToolTip="Converts desktop/game bass &amp; impacts (30-165 Hz) into stereo HD haptics for games without native DualSense audio haptics. Auto-pauses in native DualSense games!" />
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="105" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="46" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Loopback Gain" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                            <Slider Grid.Column="1" x:Name="LoopbackGainSlider" Minimum="0.30" Maximum="2.50" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="1.00" ValueChanged="OnLoopbackGainChanged" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="2" x:Name="LoopbackGainVal" Text="100%" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- ==================== PAGE 5: TOUCHPAD & GYRO ==================== -->
                     <Grid x:Name="PageTouchpad" Visibility="Collapsed">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -752,46 +915,21 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- Mic Sync, Push-to-Talk & Couch Media Chords -->
+                            <!-- Couch Media, Volume & Edge Chords -->
                             <Border Grid.Column="2" Style="{StaticResource CardStyle}">
                                 <StackPanel>
-                                    <TextBlock Text="Mic Button, Push-to-Talk &amp; Media Chords" Style="{StaticResource SectionTitle}" />
-                                    <CheckBox x:Name="SyncMicCheck" Content="Enable DualSense Mute Button Mic Control" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" />
+                                    <TextBlock Text="Couch Media, Volume &amp; Edge Chords" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="Control Windows master volume, media playback, and screenshots straight from your DualSense. Mic Mute &amp; Push-to-Talk settings live in the Speaker &amp; Mic tab." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,0,0,12" />
 
-                                    <Grid Margin="0,6,0,8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="8" />
-                                            <ColumnDefinition Width="125" />
-                                            <ColumnDefinition Width="8" />
-                                            <ColumnDefinition Width="86" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0">
-                                            <TextBlock Text="Mic / PTT Behavior" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                            <ComboBox x:Name="MicModeCombo" SelectionChanged="OnShortcutSettingChanged" />
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="2">
-                                            <TextBlock Text="Trigger Button" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                            <ComboBox x:Name="MicTriggerCombo" SelectionChanged="OnShortcutSettingChanged" ToolTip="Choose DualSense Mute button or DualSense Edge back paddles (L4/R4) / Fn buttons for Push-to-Talk or Mic Mute." />
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="4" x:Name="PttKeyPanel">
-                                            <TextBlock Text="PTT Key" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                            <ComboBox x:Name="PttKeyCombo" SelectionChanged="OnShortcutSettingChanged" />
-                                        </StackPanel>
-                                    </Grid>
+                                    <CheckBox x:Name="MediaShortcutsCheck" Content="Enable Couch Media &amp; Volume Shortcuts" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" Margin="0,0,0,6" />
+                                    <CheckBox x:Name="EdgeProfileLockShortcutsCheck" Content="Lock DualSense Edge Profile Switching (Fn + Face)" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" Margin="0,0,0,12" ToolTip="Prevents accidental onboard profile changes when binding Edge FnL/FnR buttons to custom PC hotkeys or Push-to-Talk." />
 
-                                    <TextBlock Text="Orange Mute LED Style" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,4" />
-                                    <ComboBox x:Name="MicLedStyleCombo" SelectionChanged="OnShortcutSettingChanged" Margin="0,0,0,10" />
-
-                                    <CheckBox x:Name="MediaShortcutsCheck" Content="Enable Couch Media &amp; Volume Shortcuts" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" Margin="0,0,0,4" />
-                                    <CheckBox x:Name="EdgeProfileLockShortcutsCheck" Content="Lock DualSense Edge Profile Switching (Fn + Face)" Checked="OnShortcutSettingChanged" Unchecked="OnShortcutSettingChanged" Margin="0,0,0,8" ToolTip="Prevents accidental onboard profile changes when binding Edge FnL/FnR buttons to custom PC hotkeys or Push-to-Talk." />
-
-                                    <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10">
+                                    <Border Background="{StaticResource CardAltBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="12,10">
                                         <StackPanel>
-                                            <TextBlock Text="PS + D-Pad Up / Down  →  Master Volume" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,1.5" />
-                                            <TextBlock Text="PS + D-Pad Left / Right  →  Prev / Next Track" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,1.5" />
-                                            <TextBlock Text="PS + Cross (✕)  →  Play / Pause" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,1.5" />
-                                            <TextBlock Text="PS + Create  →  Windows Screenshot" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,1.5" />
+                                            <TextBlock Text="PS + D-Pad Up / Down  →  Master Volume" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2" />
+                                            <TextBlock Text="PS + D-Pad Left / Right  →  Prev / Next Track" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2" />
+                                            <TextBlock Text="PS + Cross (✕)  →  Play / Pause" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2" />
+                                            <TextBlock Text="PS + Create  →  Windows Screenshot" FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2" />
                                         </StackPanel>
                                     </Border>
                                 </StackPanel>
@@ -1163,20 +1301,6 @@
                             <Border Grid.Column="2" Style="{StaticResource CardStyle}">
                                 <StackPanel>
                                     <TextBlock Text="Bridge &amp; System Options" Style="{StaticResource SectionTitle}" />
-                                    <CheckBox x:Name="AudioHapticsCheck" Content="Enable Wireless HD Haptics &amp; Speaker" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
-                                    <CheckBox x:Name="AudioToHapticsCheck" Content="Game Audio → HD Haptics Fallback (WASAPI Loopback)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
-                                    <Grid Margin="22,2,0,6">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="42" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="Loopback Gain" FontSize="11.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                        <Slider Grid.Column="1" x:Name="LoopbackGainSlider" Minimum="0.30" Maximum="2.50" TickFrequency="0.05" IsSnapToTickEnabled="True" Value="1.00" ValueChanged="OnLoopbackGainChanged" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="2" x:Name="LoopbackGainVal" Text="100%" FontSize="11.5" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                                    </Grid>
-                                    <CheckBox x:Name="RumbleSynthCheck" Content="Synthesize Legacy Rumble as 58/155 Hz Haptics" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
-                                    <CheckBox x:Name="PreventAudioStealCheck" Content="Prevent DualSense from Stealing Windows Default Audio/Mic" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="XInputFallbackCheck" Content="Enable Xbox 360 (XInput) Fallback via ViGEmBus" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="SpoofEdgeCheck" Content="Spoof DualSense Edge as Standard DualSense (0x0CE6)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />
                                     <CheckBox x:Name="BlockEdgeProfileSwitchCheck" Content="Lock DualSense Edge Onboard Profile Switching (Fn + Face)" Checked="OnSystemSettingChanged" Unchecked="OnSystemSettingChanged" />

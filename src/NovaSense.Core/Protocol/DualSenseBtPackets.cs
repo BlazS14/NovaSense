@@ -132,6 +132,7 @@ public static class DualSenseBtPackets
         byte? gameSpeakerVolume = null,
         byte? gameAudioControl2 = null,
         int speakerManualGain = 2,
+        int speakerVolumePercent = 100,
         bool closeSpeakerRoute = false,
         int adaptiveTriggerIntensityPercent = 100,
         bool updateTriggerMotorPower = false,
@@ -194,9 +195,9 @@ public static class DualSenseBtPackets
                     pkt[3 + 5] = 0x00; // keep internal speaker muted
                 }
             }
-            else if (headphonesOnlyAudio)
+            else if (headphonesOnlyAudio || speakerVolumePercent <= 0)
             {
-                // Headphones-Only mode while unplugged: keep internal speaker strictly silent!
+                // Headphones-Only mode (while unplugged) or Speaker Volume set to 0%: keep internal speaker strictly silent!
                 pkt[3 + 0] |= 0xA0;
                 pkt[3 + 5] = 0x00;
                 pkt[3 + 7] = (byte)(pkt[3 + 7] & ~0x38);

@@ -1207,7 +1207,11 @@ public sealed class NovaBridgeController : IDisposable
                 if (_owner._settings.EnableAudioHaptics)
                 {
                     float uacSpkGain = _usbServer?.UacSpeakerGainLinear ?? 1.0f;
-                    _audio.PushInterleaved4ChPcm(buf.AsSpan(0, len), speakerGainLinear: uacSpkGain);
+                    var curSnap = Volatile.Read(ref _latestState);
+                    float userSpkGain = curSnap.HeadphonesPlugged
+                        ? 1.0f
+                        : HapticsAudioPipeline.SpeakerVolumePercentToLinear(_owner._settings.SpeakerVolumePercent);
+                    _audio.PushInterleaved4ChPcm(buf.AsSpan(0, len), speakerGainLinear: uacSpkGain * userSpkGain);
                     Interlocked.Increment(ref _diagUrbCount);
                     float hl = _audio.HapticsPeakLeft, hr = _audio.HapticsPeakRight;
                     float sl = _audio.SpeakerPeakLeft, sr = _audio.SpeakerPeakRight;
@@ -1369,7 +1373,8 @@ public sealed class NovaBridgeController : IDisposable
                     bool hdEnabled = eff.EnableAudioHaptics && allowHd;
                     bool vigemRumble = _vigem.IsActive && eff.EnableRumbleSynth && _audio.HasLegacyRumble;
                     bool hapticsStreaming = hdEnabled && (_audio.IsAudioActive || _audio.IsTestPulseActive || vigemRumble);
-                    bool speakerAllowedByJack = !eff.HeadphonesOnlyAudio || curSnapForRate.HeadphonesPlugged;
+                    bool speakerAllowedByJack = curSnapForRate.HeadphonesPlugged
+                        || (!eff.HeadphonesOnlyAudio && eff.SpeakerVolumePercent > 0);
                     bool speakerActive = hdEnabled && allowSpk && speakerAllowedByJack && _audio.IsSpeakerActive;
                     bool micCaptureActive = _usbServer?.IsAudioInActive ?? false;
                     bool useCompact33 = preferCompact33 && !speakerActive;
@@ -1492,6 +1497,7 @@ public sealed class NovaBridgeController : IDisposable
                             gameSpeakerVolume: gameSpkVol,
                             gameAudioControl2: gameAudCtl2,
                             speakerManualGain: eff.SpeakerManualGain,
+                            speakerVolumePercent: eff.SpeakerVolumePercent,
                             closeSpeakerRoute: speakerClosed,
                             adaptiveTriggerIntensityPercent: eff.AdaptiveTriggerIntensityPercent,
                             updateTriggerMotorPower: triggerIntensityChanged,
@@ -1511,7 +1517,7 @@ public sealed class NovaBridgeController : IDisposable
                             if (av > _diagMaxByte) _diagMaxByte = av;
                         }
 
-                        bool sendSpeaker = allowSpk && (!eff.HeadphonesOnlyAudio || snapForAudio.HeadphonesPlugged) && hasOpus;
+                        bool sendSpeaker = allowSpk && (snapForAudio.HeadphonesPlugged || (!eff.HeadphonesOnlyAudio && eff.SpeakerVolumePercent > 0)) && hasOpus;
                         // Send 142-byte 0x32 haptics-only packet whenever speaker is silent (74% LESS Bluetooth
                         // airtime than 547-byte 0x39 -> keeps Bluetooth/2.4GHz wireless mice lag-free!), and switch
                         // seamlessly to 547-byte 0x39 only when speaker/headphone audio is actually active!

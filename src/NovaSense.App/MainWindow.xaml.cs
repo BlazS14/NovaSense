@@ -159,6 +159,7 @@ public partial class MainWindow : Window
         PageOverview.Visibility = NavOverview.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PageLightbar.Visibility = NavLightbar.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PageTriggers.Visibility = NavTriggers.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PageAudio.Visibility = NavAudio.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PageTouchpad.Visibility = NavTouchpad.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PageShortcuts.Visibility = NavShortcuts.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PageProfiles.Visibility = NavProfiles.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
@@ -167,13 +168,15 @@ public partial class MainWindow : Window
         (string title, string sub) = NavOverview.IsChecked == true ? ("Overview", "Live wireless USB bridge status, battery telemetry, and instant controls.")
             : NavLightbar.IsChecked == true ? ("Lightbar & LEDs", "Customize RGB lighting effects, audio reactivity, and symmetrical 5-LED indicators.")
             : NavTriggers.IsChecked == true ? ("Triggers & Sticks", "Configure hardware L2/R2 adaptive force feedback and analog stick response curves.")
+            : NavAudio.IsChecked == true ? ("Speaker & Mic", "Controller speaker volume, 3.5mm headset routing, wireless microphone, Push-to-Talk, and HD haptics.")
             : NavTouchpad.IsChecked == true ? ("Touchpad & Gyro", "Laptop-style touchpad gestures and 6-axis IMU gyro-to-mouse aiming.")
-            : NavShortcuts.IsChecked == true ? ("Shortcuts & Power", "Idle Bluetooth auto-sleep, quick power-off, Windows mic sync, and couch chords.")
+            : NavShortcuts.IsChecked == true ? ("Shortcuts & Power", "Idle Bluetooth auto-sleep, quick power-off, couch media chords, and custom keybinds.")
             : NavProfiles.IsChecked == true ? ("Profiles & Multi-Pad", "Per-app automatic profile switching and up-to-5 Bluetooth controller bandwidth tuning.")
             : ("Diagnostics & Drivers", "Live stick, trigger, touchpad, IMU visualizer, driver health, and bridge log.");
 
         PageTitleText.Text = title;
         PageSubtitleText.Text = sub;
+        ApplyStatus(_bridge.CurrentStatus);
         FlushLogTextBoxIfVisible();
     }
 
@@ -193,6 +196,10 @@ public partial class MainWindow : Window
             QuickXInputCheck.IsChecked = s.EnableXInputFallback;
             HapticsGainSlider.Value = s.HapticsGain;
             HapticsGainVal.Text = $"{(int)Math.Round(s.HapticsGain * 100)}%";
+            AudioHapticsGainSlider.Value = s.HapticsGain;
+            AudioHapticsGainVal.Text = $"{(int)Math.Round(s.HapticsGain * 100)}%";
+            SpeakerVolumeSlider.Value = s.SpeakerVolumePercent;
+            SpeakerVolumeVal.Text = s.SpeakerVolumePercent <= 0 ? "Muted" : $"{s.SpeakerVolumePercent}%";
             SpeakerGainAutoCheck.IsChecked = s.SpeakerGainAuto;
             SpeakerGainSlider.Value = s.SpeakerManualGain;
             SpeakerGainSlider.IsEnabled = !s.SpeakerGainAuto;
@@ -452,6 +459,35 @@ public partial class MainWindow : Window
                     : "Mic: Standby";
         OverviewMicBadge.Foreground = snap.IsMicMuted ? BrushOrange : (snap.IsMicStreaming ? BrushGreen : BrushMutedText);
         OverviewIdleBadge.Text = snap.IsConnected ? $"Idle: {snap.IdleSeconds}s" : "Idle: --";
+
+        // Speaker & Mic Page Live Telemetry (only update when visible for low CPU)
+        if (PageAudio.Visibility == Visibility.Visible)
+        {
+            AudioSpkL.Value = snap.SpeakerPeakLeft * 100.0;
+            AudioSpkR.Value = snap.SpeakerPeakRight * 100.0;
+            AudioJackStatusText.Text = !snap.IsConnected ? "Disconnected"
+                : snap.HeadphonesPlugged ? "3.5mm Headphones Plugged"
+                : _bridge.Settings.HeadphonesOnlyAudio ? "Speaker Muted (Headphones-Only)"
+                : _bridge.Settings.SpeakerVolumePercent <= 0 ? "Speaker Muted (0%)"
+                : "Internal Speaker";
+            AudioJackStatusText.Foreground = snap.HeadphonesPlugged ? BrushGreen
+                : (_bridge.Settings.HeadphonesOnlyAudio || _bridge.Settings.SpeakerVolumePercent <= 0) ? BrushAmber
+                : BrushCyan;
+            AudioSpeakerStreamText.Text = snap.IsSpeakerStreaming ? "LIVE (48 kHz Opus)" : "Standby";
+            AudioSpeakerStreamText.Foreground = snap.IsSpeakerStreaming ? BrushGreen : BrushMutedText;
+
+            AudioMicSourceText.Text = !snap.IsConnected ? "Disconnected"
+                : snap.HeadsetMicPlugged ? "3.5mm TRRS Headset Mic"
+                : "Built-in Mic Array";
+            AudioMicStateText.Text = snap.IsMicMuted ? "MUTED"
+                : snap.IsMicStreaming ? "LIVE (48 kHz Opus)"
+                : snap.IsMicUsbOpen ? "Open"
+                : "Standby";
+            AudioMicStateText.Foreground = snap.IsMicMuted ? BrushOrange
+                : snap.IsMicStreaming ? BrushGreen
+                : BrushMutedText;
+            AudioMicVuBar.Value = snap.IsMicMuted ? 0 : Math.Min(100.0, snap.MicPeak * 140.0);
+        }
 
         // Multi-Pad Bandwidth Meter & Foreground App
         ConnectedCountBadge.Text = $"{snap.ConnectedCount} / {_bridge.Settings.MaxControllers}";
@@ -821,10 +857,16 @@ public partial class MainWindow : Window
 
     private void OnHapticsGainChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (HapticsGainVal != null)
-            HapticsGainVal.Text = $"{(int)Math.Round(HapticsGainSlider.Value * 100)}%";
+        double val = sender == AudioHapticsGainSlider ? AudioHapticsGainSlider.Value : HapticsGainSlider.Value;
+        string pct = $"{(int)Math.Round(val * 100)}%";
+        if (HapticsGainVal != null) HapticsGainVal.Text = pct;
+        if (AudioHapticsGainVal != null) AudioHapticsGainVal.Text = pct;
         if (_loading) return;
-        _bridge.Settings.HapticsGain = Math.Round(HapticsGainSlider.Value, 2);
+        _loading = true;
+        if (HapticsGainSlider != null && sender != HapticsGainSlider) HapticsGainSlider.Value = val;
+        if (AudioHapticsGainSlider != null && sender != AudioHapticsGainSlider) AudioHapticsGainSlider.Value = val;
+        _loading = false;
+        _bridge.Settings.HapticsGain = Math.Round(val, 2);
         _bridge.Settings.Save();
         _bridge.NotifySettingsChanged();
     }
@@ -832,6 +874,17 @@ public partial class MainWindow : Window
     private void OnTestHapticsClick(object sender, RoutedEventArgs e)
     {
         _bridge.TriggerHapticsTestPulse();
+    }
+
+    private void OnSpeakerVolumeSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        int pct = Math.Clamp((int)Math.Round(SpeakerVolumeSlider.Value), 0, 100);
+        if (SpeakerVolumeVal != null)
+            SpeakerVolumeVal.Text = pct <= 0 ? "Muted" : $"{pct}%";
+        if (_loading) return;
+        _bridge.Settings.SpeakerVolumePercent = pct;
+        _bridge.Settings.Save();
+        _bridge.NotifySettingsChanged();
     }
 
     private void OnSpeakerAudioOptionChanged(object sender, RoutedEventArgs e)
