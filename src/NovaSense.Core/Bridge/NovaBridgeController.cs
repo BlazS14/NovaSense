@@ -21,6 +21,7 @@ public sealed record ControllerSlotSnapshot
     public int UsbPort { get; init; }
     public string ControllerName { get; init; } = "Disconnected";
     public string MacAddress { get; init; } = "";
+    public string FirmwareInfo { get; init; } = "";
     public int BatteryPercent { get; init; }
     public bool IsCharging { get; init; }
     public bool IsFull { get; init; }
@@ -28,6 +29,7 @@ public sealed record ControllerSlotSnapshot
     public bool IsChargeFault { get; init; }
     public string EstimatedTimeRemaining { get; init; } = "";
     public bool HeadphonesPlugged { get; init; }
+    public bool HeadsetMicPlugged { get; init; }
     public int PollingRateHz { get; init; }
     public double InputLatencyAvgMs { get; init; }
     public double InputLatencyMinMs { get; init; }
@@ -71,6 +73,7 @@ public sealed record BridgeStatusSnapshot
     public int UsbPort { get; init; }
     public string ControllerName { get; init; } = "Disconnected";
     public string MacAddress { get; init; } = "";
+    public string FirmwareInfo { get; init; } = "";
     public int BatteryPercent { get; init; }
     public bool IsCharging { get; init; }
     public bool IsFull { get; init; }
@@ -78,6 +81,7 @@ public sealed record BridgeStatusSnapshot
     public bool IsChargeFault { get; init; }
     public string EstimatedTimeRemaining { get; init; } = "";
     public bool HeadphonesPlugged { get; init; }
+    public bool HeadsetMicPlugged { get; init; }
     public int PollingRateHz { get; init; }
     public double InputLatencyAvgMs { get; init; }
     public double InputLatencyMinMs { get; init; }
@@ -649,6 +653,7 @@ public sealed class NovaBridgeController : IDisposable
             UsbPort = primarySnap?.UsbPort ?? 0,
             ControllerName = primarySnap?.ControllerName ?? "Searching for DualSense…",
             MacAddress = primarySnap?.MacAddress ?? "",
+            FirmwareInfo = primarySnap?.FirmwareInfo ?? "",
             BatteryPercent = primarySnap?.BatteryPercent ?? 0,
             IsCharging = primarySnap?.IsCharging ?? false,
             IsFull = primarySnap?.IsFull ?? false,
@@ -656,6 +661,7 @@ public sealed class NovaBridgeController : IDisposable
             IsChargeFault = primarySnap?.IsChargeFault ?? false,
             EstimatedTimeRemaining = primarySnap?.EstimatedTimeRemaining ?? "",
             HeadphonesPlugged = primarySnap?.HeadphonesPlugged ?? false,
+            HeadsetMicPlugged = primarySnap?.HeadsetMicPlugged ?? false,
             PollingRateHz = primarySnap?.PollingRateHz ?? 0,
             InputLatencyAvgMs = primarySnap?.InputLatencyAvgMs ?? 0,
             InputLatencyMinMs = primarySnap?.InputLatencyMinMs ?? 0,
@@ -835,6 +841,10 @@ public sealed class NovaBridgeController : IDisposable
         private bool _wasHapticsStreaming;
         private bool _wasSpeakerActive;
         private bool _wasMicCaptureActive;
+        private bool _wasHeadphonesPlugged;
+        private int _lastTriggerIntensityPercent = 100;
+        private byte? _gameSpeakerVolume;
+        private byte? _gameAudioControl2;
         private int _diagUrbCount;
         private int _diagTx39Count;
         private int _diagTx31Count;
@@ -998,7 +1008,7 @@ public sealed class NovaBridgeController : IDisposable
 
         public async Task RunAsync(CancellationToken ct)
         {
-            NovaLog.Info($"[P{SlotIndex + 1}] Opened Bluetooth {(_bt.IsEdge ? "DualSense Edge" : "DualSense")} MAC={_bt.MacFormatted} (in={_bt.InputLength}B, out={_bt.OutputLength}B, exclusiveWrite={!_bt.HasExternalWriterConflict})");
+            NovaLog.Info($"[P{SlotIndex + 1}] Opened Bluetooth {(_bt.IsEdge ? "DualSense Edge" : "DualSense")} MAC={_bt.MacFormatted}{(_bt.FirmwareDisplayLabel.Length > 0 ? " " + _bt.FirmwareDisplayLabel : "")} (in={_bt.InputLength}B, out={_bt.OutputLength}B, exclusiveWrite={!_bt.HasExternalWriterConflict})");
 
             if (_owner._settings.EnableHidHide)
                 _owner._hidHide.CloakDevice(_bt.InstanceId);
@@ -1102,7 +1112,11 @@ public sealed class NovaBridgeController : IDisposable
                         {
                             _pendingGameUsbPayload63[0] |= (byte)(incoming[0] & 0xB0);
                             if ((incoming[0] & 0x10) != 0) _pendingGameUsbPayload63[4] = incoming[4];
-                            if ((incoming[0] & 0x20) != 0) _pendingGameUsbPayload63[5] = incoming[5];
+                            if ((incoming[0] & 0x20) != 0)
+                            {
+                                _pendingGameUsbPayload63[5] = incoming[5];
+                                _gameSpeakerVolume = incoming[5];
+                            }
                             if ((incoming[0] & 0x80) != 0) _pendingGameUsbPayload63[7] = incoming[7];
                         }
                         if ((incoming[1] & 0x01) != 0)
@@ -1115,7 +1129,11 @@ public sealed class NovaBridgeController : IDisposable
                             _pendingGameUsbPayload63[1] |= (byte)(incoming[1] & 0xE2);
                             if ((incoming[1] & 0x02) != 0) _pendingGameUsbPayload63[9] = incoming[9];
                             if ((incoming[1] & 0x40) != 0) _pendingGameUsbPayload63[36] = incoming[36];
-                            if ((incoming[1] & 0x80) != 0) _pendingGameUsbPayload63[37] = incoming[37];
+                            if ((incoming[1] & 0x80) != 0)
+                            {
+                                _pendingGameUsbPayload63[37] = incoming[37];
+                                _gameAudioControl2 = (byte)(incoming[37] & ~0x08);
+                            }
                         }
                         if (copyBytes > 47)
                             incoming.Slice(47, copyBytes - 47).CopyTo(_pendingGameUsbPayload63.AsSpan(47));
@@ -1167,7 +1185,8 @@ public sealed class NovaBridgeController : IDisposable
             {
                 if (_owner._settings.EnableAudioHaptics)
                 {
-                    _audio.PushInterleaved4ChPcm(buf.AsSpan(0, len));
+                    float uacSpkGain = _usbServer?.UacSpeakerGainLinear ?? 1.0f;
+                    _audio.PushInterleaved4ChPcm(buf.AsSpan(0, len), speakerGainLinear: uacSpkGain);
                     Interlocked.Increment(ref _diagUrbCount);
                     float hl = _audio.HapticsPeakLeft, hr = _audio.HapticsPeakRight;
                     float sl = _audio.SpeakerPeakLeft, sr = _audio.SpeakerPeakRight;
@@ -1208,6 +1227,14 @@ public sealed class NovaBridgeController : IDisposable
             {
                 bool muted = (_usbServer?.IsUacMicMuted ?? false) || _shortcuts.IsMicMuted;
                 _audio.ReadMicPcmStereo16(dstStereo16, muted);
+            };
+            _usbServer.AudioOutActiveChanged += active =>
+            {
+                if (!active)
+                {
+                    _audio.FlushPlaybackOnUsbClose();
+                    _stateDirty = true;
+                }
             };
             _usbServer.AudioInActiveChanged += active =>
             {
@@ -1315,25 +1342,34 @@ public sealed class NovaBridgeController : IDisposable
                     int padCount = _owner.ConnectedSlotCount();
                     var (allowHd, allowSpk, preferCompact33) = ResolveAudioMode(eff.MultiPadAudioPolicy, SlotIndex, padCount);
 
+                    var curSnapForRate = Volatile.Read(ref _latestState);
                     bool hdEnabled = eff.EnableAudioHaptics && allowHd;
                     bool vigemRumble = _vigem.IsActive && eff.EnableRumbleSynth && _audio.HasLegacyRumble;
                     bool hapticsStreaming = hdEnabled && (_audio.IsAudioActive || _audio.IsTestPulseActive || vigemRumble);
-                    bool speakerActive = hdEnabled && allowSpk && _audio.IsSpeakerActive;
+                    bool speakerAllowedByJack = !eff.HeadphonesOnlyAudio || curSnapForRate.HeadphonesPlugged;
+                    bool speakerActive = hdEnabled && allowSpk && speakerAllowedByJack && _audio.IsSpeakerActive;
                     bool micCaptureActive = _usbServer?.IsAudioInActive ?? false;
                     bool useCompact33 = preferCompact33 && !speakerActive;
                     _usingCompact33 = useCompact33;
 
-                    // Immediately push a 0x31 state report whenever haptics/speaker/mic transitions ON or OFF so the
-                    // DualSense voice-coil & mic DSP unmutes BEFORE the very first 0x39 packet (zero 450 ms blind window)!
+                    // Immediately push a 0x31 state report whenever haptics/speaker/mic/jack/trigger-intensity transitions
+                    // so the DualSense voice-coil, 3.5mm headphone DAC, & mic DSP respond instantaneously!
                     bool micStopped = _wasMicCaptureActive && !micCaptureActive;
+                    bool speakerClosed = _wasSpeakerActive && !speakerActive;
+                    bool headphonesChanged = curSnapForRate.HeadphonesPlugged != _wasHeadphonesPlugged;
+                    bool needHeadphonesPrimer = speakerActive && curSnapForRate.HeadphonesPlugged && (!_wasSpeakerActive || headphonesChanged);
+                    bool triggerIntensityChanged = eff.AdaptiveTriggerIntensityPercent != _lastTriggerIntensityPercent;
                     bool audioStateTransition = hapticsStreaming != _wasHapticsStreaming
                         || speakerActive != _wasSpeakerActive
-                        || micCaptureActive != _wasMicCaptureActive;
-                    if (audioStateTransition)
+                        || micCaptureActive != _wasMicCaptureActive
+                        || headphonesChanged;
+                    if (audioStateTransition || triggerIntensityChanged)
                     {
                         _wasHapticsStreaming = hapticsStreaming;
                         _wasSpeakerActive = speakerActive;
                         _wasMicCaptureActive = micCaptureActive;
+                        _wasHeadphonesPlugged = curSnapForRate.HeadphonesPlugged;
+                        _lastTriggerIntensityPercent = eff.AdaptiveTriggerIntensityPercent;
                         _stateDirty = true;
                     }
 
@@ -1346,7 +1382,6 @@ public sealed class NovaBridgeController : IDisposable
                         _stateDirty = true;
                     }
 
-                    var curSnapForRate = Volatile.Read(ref _latestState);
                     bool animatedLight = eff.LightbarMode is LightbarMode.Breathing or LightbarMode.Rainbow
                         or LightbarMode.AudioReactive;
                     bool chargingLedBreath = eff.PlayerLedMode == PlayerLedMode.BatteryBar && curSnapForRate.IsCharging;
@@ -1360,9 +1395,13 @@ public sealed class NovaBridgeController : IDisposable
                         _stateDirty = false;
                         lastLightPushTicks = now;
 
+                        byte? gameSpkVol;
+                        byte? gameAudCtl2;
                         lock (_usbPayloadLock)
                         {
                             Array.Copy(_pendingGameUsbPayload63, 0, copy63, 0, 63);
+                            gameSpkVol = _gameSpeakerVolume;
+                            gameAudCtl2 = _gameAudioControl2;
                             // Consume one-shot valid flags once copied so idle LED heartbeats never replay stale
                             // rumble or audio-routing packets while preserving every genuine game transition!
                             _pendingGameUsbPayload63[0] = 0;
@@ -1399,6 +1438,12 @@ public sealed class NovaBridgeController : IDisposable
                         var (hwR, hwG, hwB) = LightbarEngine.CalibrateForHardwareLed(
                             light.R, light.G, light.B, light.OverrideGame && eff.LightbarColorCalibration);
 
+                        if (needHeadphonesPrimer)
+                        {
+                            // Hardware re-arm primer before opening 3.5mm headphone DAC over Bluetooth
+                            _bt.WriteReport(DualSenseBtPackets.BuildBt31HeadphonesPrimerReport(ref btSeq));
+                        }
+
                         // Use smooth hardware fade (instant=false) when the LED count actually changes,
                         // and instant=true (bit 0x20) on unchanged steady/post-plug resyncs so already-lit LEDs never flicker!
                         // Only assert POWER_SAVE_CONTROL unlock on actual audio stream transitions (never on idle LED heartbeats!).
@@ -1413,7 +1458,16 @@ public sealed class NovaBridgeController : IDisposable
                             instantPlayerLeds: !playerLedsChanged,
                             unlockAudioPower: audioStateTransition,
                             micCaptureActive: micCaptureActive,
-                            micVolumePercent: _usbServer?.UacMicVolumePercent ?? 100);
+                            micVolumePercent: _usbServer?.UacMicVolumePercent ?? 100,
+                            headsetMicPlugged: snapState.HeadsetMicPlugged,
+                            headphonesOnlyAudio: eff.HeadphonesOnlyAudio,
+                            speakerGainAuto: eff.SpeakerGainAuto,
+                            gameSpeakerVolume: gameSpkVol,
+                            gameAudioControl2: gameAudCtl2,
+                            speakerManualGain: eff.SpeakerManualGain,
+                            closeSpeakerRoute: speakerClosed,
+                            adaptiveTriggerIntensityPercent: eff.AdaptiveTriggerIntensityPercent,
+                            updateTriggerMotorPower: triggerIntensityChanged);
                         _bt.WriteReport(pkt31);
                         Interlocked.Increment(ref _diagTx31Count);
                     }
@@ -1428,7 +1482,7 @@ public sealed class NovaBridgeController : IDisposable
                             if (av > _diagMaxByte) _diagMaxByte = av;
                         }
 
-                        bool sendSpeaker = allowSpk && hasOpus;
+                        bool sendSpeaker = allowSpk && (!eff.HeadphonesOnlyAudio || snapForAudio.HeadphonesPlugged) && hasOpus;
                         byte[] audioPkt = (!sendSpeaker && useCompact33)
                             ? DualSenseBtPackets.BuildBt33CompactHapticsReport(ref btSeq, ref blockCounter, haptics128, micCaptureActive: micCaptureActive)
                             : DualSenseBtPackets.BuildBt39AudioReport(
@@ -1759,6 +1813,7 @@ public sealed class NovaBridgeController : IDisposable
                     ? (_isSpoofingEdge ? "DualSense Edge (0x0CE6 Spoof)" : "DualSense Edge")
                     : "DualSense Wireless",
                 MacAddress = _bt.MacFormatted,
+                FirmwareInfo = _bt.FirmwareDisplayLabel,
                 BatteryPercent = st.BatteryPercent,
                 IsCharging = st.IsCharging,
                 IsFull = st.IsBatteryFull,
@@ -1766,6 +1821,7 @@ public sealed class NovaBridgeController : IDisposable
                 IsChargeFault = st.IsChargeFault,
                 EstimatedTimeRemaining = eta,
                 HeadphonesPlugged = st.HeadphonesPlugged,
+                HeadsetMicPlugged = st.HeadsetMicPlugged,
                 PollingRateHz = _pollingHz,
                 InputLatencyAvgMs = Volatile.Read(ref _latencyAvgMs),
                 InputLatencyMinMs = Volatile.Read(ref _latencyMinMs),

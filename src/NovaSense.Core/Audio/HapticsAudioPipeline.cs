@@ -234,12 +234,36 @@ public sealed class HapticsAudioPipeline
         }
     }
 
-    public void PushInterleaved4ChPcm(ReadOnlySpan<byte> pcmBytes)
+    public void FlushPlaybackOnUsbClose()
+    {
+        lock (_lock)
+        {
+            _hapCount = 0;
+            _hapRead = _hapWrite;
+            _spkCount = 0;
+            _spkRead = _spkWrite;
+            _hasPrevSpk = false;
+        }
+        _spkPeakL = 0f;
+        _spkPeakR = 0f;
+        _hapPeakL = 0f;
+        _hapPeakR = 0f;
+        Interlocked.Exchange(ref _lastSpeakerTicks, 0);
+        Interlocked.Exchange(ref _lastAudioTicks, 0);
+        Interlocked.Exchange(ref _lastNativeAudioTicks, 0);
+    }
+
+    public void PushInterleaved4ChPcm(ReadOnlySpan<byte> pcmBytes, float speakerGainLinear = 1.0f)
     {
         // Each 4-channel 16-bit frame is 8 bytes: [spkL, spkR, hapL, hapR].
+        // Windows UAC1 Unit 2 playback volume/mute scales ONLY Channels 0-1 (Speaker/Headset)
+        // and NEVER touches Channels 2-3 (HD Haptics), so lowering Windows speaker volume never weakens haptics!
         int frames = pcmBytes.Length / 8;
         if (frames <= 0)
             return;
+
+        float spkGain = Math.Clamp(speakerGainLinear, 0f, 1f);
+        bool scaleSpk = spkGain < 0.999f;
 
         bool anyHap = false;
         bool anySpk = false;
@@ -254,6 +278,12 @@ public sealed class HapticsAudioPipeline
             short spkR = BitConverter.ToInt16(pcmBytes.Slice(off + 2, 2));
             short hapL = BitConverter.ToInt16(pcmBytes.Slice(off + 4, 2));
             short hapR = BitConverter.ToInt16(pcmBytes.Slice(off + 6, 2));
+
+            if (scaleSpk)
+            {
+                spkL = (short)Math.Clamp((int)MathF.Round(spkL * spkGain), short.MinValue, short.MaxValue);
+                spkR = (short)Math.Clamp((int)MathF.Round(spkR * spkGain), short.MinValue, short.MaxValue);
+            }
 
             if (spkL != 0 || spkR != 0) anySpk = true;
             if (hapL != 0 || hapR != 0) anyHap = true;
@@ -294,6 +324,12 @@ public sealed class HapticsAudioPipeline
                 short spkR = BitConverter.ToInt16(pcmBytes.Slice(off + 2, 2));
                 short hapL = BitConverter.ToInt16(pcmBytes.Slice(off + 4, 2));
                 short hapR = BitConverter.ToInt16(pcmBytes.Slice(off + 6, 2));
+
+                if (scaleSpk)
+                {
+                    spkL = (short)Math.Clamp((int)MathF.Round(spkL * spkGain), short.MinValue, short.MaxValue);
+                    spkR = (short)Math.Clamp((int)MathF.Round(spkR * spkGain), short.MinValue, short.MaxValue);
+                }
 
                 PushSample(_spkRing, ref _spkWrite, ref _spkRead, ref _spkCount, spkL, spkR);
                 PushSample(_hapRing, ref _hapWrite, ref _hapRead, ref _hapCount, hapL, hapR);

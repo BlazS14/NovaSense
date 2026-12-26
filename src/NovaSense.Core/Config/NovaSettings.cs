@@ -94,7 +94,11 @@ public enum ControllerChord
     PsCross,
     MuteL1,
     MuteR1,
-    CreateOptions
+    CreateOptions,
+    EdgeFnLeft,
+    EdgeFnRight,
+    EdgeLeftPaddle,
+    EdgeRightPaddle
 }
 
 public enum KeybindAction
@@ -209,6 +213,7 @@ public sealed class AppProfile
     public TriggerEffectPreset? LeftTriggerPreset { get; set; }
     public TriggerEffectPreset? RightTriggerPreset { get; set; }
     public bool? YieldToGameTriggers { get; set; }
+    public int? AdaptiveTriggerIntensityPercent { get; set; }
     public StickResponseCurve? LeftStickCurve { get; set; }
     public StickResponseCurve? RightStickCurve { get; set; }
     public double? HapticsGain { get; set; }
@@ -236,6 +241,9 @@ public sealed class NovaSettings
     public bool PreventDefaultAudioSteal { get; set; } = true;
     public bool EnableAudioHaptics { get; set; } = true;
     public double HapticsGain { get; set; } = 1.00; // 0.50..2.50 (50%..250% wireless HD haptics intensity)
+    public bool SpeakerGainAuto { get; set; } = true; // Honor game speaker volume & preamp gain (as over USB)
+    public int SpeakerManualGain { get; set; } = 4;   // 1..7 manual speaker preamp gain when SpeakerGainAuto is OFF
+    public bool HeadphonesOnlyAudio { get; set; } = false; // Mute controller speaker; route audio only to 3.5mm headset jack
     public bool AudioToHapticsEnabled { get; set; } = false; // WASAPI loopback bass/impact -> HD haptics fallback
     public double AudioToHapticsGain { get; set; } = 1.00; // 0.30..2.50
     public bool EnableRumbleSynth { get; set; } = true;
@@ -270,6 +278,7 @@ public sealed class NovaSettings
     public int RightTriggerStart { get; set; } = 2;   // 0..8
     public int RightTriggerStrength { get; set; } = 6;// 1..8
     public int TriggerVibrationHz { get; set; } = 16; // 5..60
+    public int AdaptiveTriggerIntensityPercent { get; set; } = 100; // 0..100% hardware byte 36 high-nibble scaling
 
     // Lightbar hardware LED gamma calibration (DualSense PWM LEDs are linear, not sRGB)
     public bool LightbarColorCalibration { get; set; } = true;
@@ -398,6 +407,7 @@ public sealed class NovaSettings
         TcpPort = Math.Clamp(TcpPort, 1024, 65000);
         MaxControllers = Math.Clamp(MaxControllers, 1, 5);
         HapticsGain = Math.Clamp(HapticsGain, 0.50, 2.50);
+        SpeakerManualGain = Math.Clamp(SpeakerManualGain, 1, 7);
         AudioToHapticsGain = Math.Clamp(AudioToHapticsGain, 0.30, 2.50);
         LightbarBrightness = Math.Clamp(LightbarBrightness, 0, 100);
         BreathingSpeedHz = Math.Clamp(BreathingSpeedHz, 0.2, 2.0);
@@ -408,6 +418,7 @@ public sealed class NovaSettings
         RightTriggerStart = Math.Clamp(RightTriggerStart, 0, 8);
         RightTriggerStrength = Math.Clamp(RightTriggerStrength, 1, 8);
         TriggerVibrationHz = Math.Clamp(TriggerVibrationHz, 5, 60);
+        AdaptiveTriggerIntensityPercent = Math.Clamp(AdaptiveTriggerIntensityPercent, 0, 100);
         LeftStickDeadzone = Math.Clamp(LeftStickDeadzone, 0.0, 0.35);
         RightStickDeadzone = Math.Clamp(RightStickDeadzone, 0.0, 0.35);
         LeftStickAntiDeadzone = Math.Clamp(LeftStickAntiDeadzone, 0.0, 0.25);

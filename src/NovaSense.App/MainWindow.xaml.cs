@@ -192,6 +192,12 @@ public partial class MainWindow : Window
             QuickXInputCheck.IsChecked = s.EnableXInputFallback;
             HapticsGainSlider.Value = s.HapticsGain;
             HapticsGainVal.Text = $"{(int)Math.Round(s.HapticsGain * 100)}%";
+            SpeakerGainAutoCheck.IsChecked = s.SpeakerGainAuto;
+            SpeakerGainSlider.Value = s.SpeakerManualGain;
+            SpeakerGainSlider.IsEnabled = !s.SpeakerGainAuto;
+            SpeakerGainSlider.Opacity = s.SpeakerGainAuto ? 0.45 : 1.0;
+            SpeakerGainVal.Text = s.SpeakerGainAuto ? "Auto" : $"Lv {s.SpeakerManualGain}";
+            HeadphonesOnlyCheck.IsChecked = s.HeadphonesOnlyAudio;
             bool autoStart = StartupRegistry.IsEnabled();
             QuickAutoStartCheck.IsChecked = autoStart;
 
@@ -218,6 +224,7 @@ public partial class MainWindow : Window
             RightTrigStartSlider.Value = s.LinkTriggers ? s.LeftTriggerStart : s.RightTriggerStart;
             RightTrigStrSlider.Value = s.LinkTriggers ? s.LeftTriggerStrength : s.RightTriggerStrength;
             TriggerHzSlider.Value = s.TriggerVibrationHz;
+            TriggerIntensitySlider.Value = s.AdaptiveTriggerIntensityPercent;
             RightTriggerCard.Opacity = s.LinkTriggers ? 0.55 : 1.0;
             RightTriggerCard.IsEnabled = !s.LinkTriggers;
             UpdateTriggerLabels();
@@ -372,14 +379,16 @@ public partial class MainWindow : Window
             : (snap.IsXInputActive ? "XInput: Active" : "USB/IP: Waiting");
         HidHideStatusText.Text = $"HidHide: {snap.HidHideStatus}";
         AudioStatusText.Text = snap.IsSpeakerStreaming
-            ? "HD Haptics + Speaker LIVE"
+            ? (snap.HeadphonesPlugged ? "HD Haptics + 3.5mm Jack LIVE" : "HD Haptics + Speaker LIVE")
             : snap.IsLoopbackHapticsActive
                 ? "Audio→Haptics LIVE"
                 : snap.IsHapticsStreaming
                     ? (snap.UsingCompact33Mode ? "Compact 0x33 Haptics LIVE" : "HD Haptics LIVE")
-                    : "Haptics: Standby";
+                    : (snap.HeadphonesPlugged ? "3.5mm Headset Plugged" : "Haptics: Standby");
         BtBandwidthBadge.Text = $"BT: {snap.AudioBandwidthLabel}";
-        MacSubtitleText.Text = snap.IsConnected ? snap.MacAddress : "";
+        MacSubtitleText.Text = !snap.IsConnected ? ""
+            : string.IsNullOrEmpty(snap.FirmwareInfo) ? snap.MacAddress
+            : $"{snap.MacAddress}\n{snap.FirmwareInfo}";
 
         // Gyro & Stick Calibration status readouts
         if (GyroCalStatusText != null)
@@ -816,6 +825,30 @@ public partial class MainWindow : Window
         _bridge.TriggerHapticsTestPulse();
     }
 
+    private void OnSpeakerAudioOptionChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var s = _bridge.Settings;
+        s.SpeakerGainAuto = SpeakerGainAutoCheck.IsChecked == true;
+        s.HeadphonesOnlyAudio = HeadphonesOnlyCheck.IsChecked == true;
+        SpeakerGainSlider.IsEnabled = !s.SpeakerGainAuto;
+        SpeakerGainSlider.Opacity = s.SpeakerGainAuto ? 0.45 : 1.0;
+        SpeakerGainVal.Text = s.SpeakerGainAuto ? "Auto" : $"Lv {s.SpeakerManualGain}";
+        s.Save();
+        _bridge.NotifySettingsChanged();
+    }
+
+    private void OnSpeakerGainSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        int lv = (int)Math.Round(SpeakerGainSlider.Value);
+        if (SpeakerGainVal != null && SpeakerGainAutoCheck != null)
+            SpeakerGainVal.Text = SpeakerGainAutoCheck.IsChecked == true ? "Auto" : $"Lv {lv}";
+        if (_loading) return;
+        _bridge.Settings.SpeakerManualGain = lv;
+        _bridge.Settings.Save();
+        _bridge.NotifySettingsChanged();
+    }
+
     private void OnQuickToggleChanged(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
@@ -924,6 +957,7 @@ public partial class MainWindow : Window
         s.RightTriggerStart = s.LinkTriggers ? s.LeftTriggerStart : (int)Math.Round(RightTrigStartSlider.Value);
         s.RightTriggerStrength = s.LinkTriggers ? s.LeftTriggerStrength : (int)Math.Round(RightTrigStrSlider.Value);
         s.TriggerVibrationHz = (int)Math.Round(TriggerHzSlider.Value);
+        s.AdaptiveTriggerIntensityPercent = (int)Math.Round(TriggerIntensitySlider.Value);
         UpdateTriggerLabels();
         s.Save();
         _bridge.NotifySettingsChanged();
@@ -931,12 +965,13 @@ public partial class MainWindow : Window
 
     private void UpdateTriggerLabels()
     {
-        if (LeftTrigStartVal == null || TriggerHzVal == null) return;
+        if (LeftTrigStartVal == null || TriggerHzVal == null || TriggerIntensityVal == null) return;
         LeftTrigStartVal.Text = ((int)LeftTrigStartSlider.Value).ToString();
         LeftTrigStrVal.Text = ((int)LeftTrigStrSlider.Value).ToString();
         RightTrigStartVal.Text = ((int)RightTrigStartSlider.Value).ToString();
         RightTrigStrVal.Text = ((int)RightTrigStrSlider.Value).ToString();
         TriggerHzVal.Text = $"{(int)TriggerHzSlider.Value} Hz";
+        TriggerIntensityVal.Text = $"{(int)TriggerIntensitySlider.Value}%";
     }
 
     private void OnTestTriggersClick(object sender, RoutedEventArgs e) => _bridge.TriggerTestPulse();
@@ -1420,6 +1455,7 @@ public partial class MainWindow : Window
             LeftTriggerPreset = s.LeftTriggerPreset,
             RightTriggerPreset = s.RightTriggerPreset,
             YieldToGameTriggers = s.YieldToGameTriggers,
+            AdaptiveTriggerIntensityPercent = s.AdaptiveTriggerIntensityPercent,
             LeftStickCurve = s.LeftStickCurve,
             RightStickCurve = s.RightStickCurve,
             HapticsGain = s.HapticsGain,

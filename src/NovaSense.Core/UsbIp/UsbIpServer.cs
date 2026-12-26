@@ -68,7 +68,23 @@ public sealed class UsbIpServer : IDisposable
 
     public int AttachedPort { get; private set; }
     public bool IsClientConnected => _stream != null;
+    public bool IsAudioOutActive => _audioOutAltSetting == 1;
     public bool IsAudioInActive => _audioInAltSetting == 1;
+    public bool IsUacSpeakerMuted => _uacMutes.TryGetValue((2 << 8) | 0, out byte m) && m != 0;
+    public float UacSpeakerGainLinear
+    {
+        get
+        {
+            if (IsUacSpeakerMuted)
+                return 0f;
+            if (!_uacVolumes.TryGetValue((2 << 8) | 0, out short v) || v >= 0)
+                return 1f;
+            if (v <= -7680)
+                return 0f;
+            double db = v / 256.0;
+            return Math.Clamp((float)Math.Pow(10.0, db / 20.0), 0f, 1f);
+        }
+    }
     public bool IsUacMicMuted => _uacMutes.TryGetValue((5 << 8) | 0, out byte m) && m != 0;
     public int UacMicVolumePercent
     {
@@ -88,6 +104,7 @@ public sealed class UsbIpServer : IDisposable
     public event Action<byte[], int>? IsoAudioOutSegmentReceived;
     public event Action<int>? AttachedPortResolved;
     public event Action<IReadOnlyList<int>>? ConflictingExternalPortsDetected;
+    public event Action<bool>? AudioOutActiveChanged;
     public event Action<bool>? AudioInActiveChanged;
     public event Action? UacMicControlChanged;
 
@@ -474,6 +491,7 @@ public sealed class UsbIpServer : IDisposable
                 {
                     _audioOutAltSetting = alt;
                     NovaLog.Info($"[USB] Audio OUT interface (4ch Speaker+Haptics) {(alt == 1 ? "OPENED (alt=1, 48kHz active)" : $"CLOSED (alt={alt})")}.");
+                    try { AudioOutActiveChanged?.Invoke(alt == 1); } catch { }
                 }
                 else if (iface == 2 && alt != _audioInAltSetting)
                 {

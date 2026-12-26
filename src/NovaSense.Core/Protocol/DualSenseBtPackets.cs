@@ -57,9 +57,48 @@ public static class DualSenseBtPackets
     }
 
     /// <summary>
+    /// Computes DualSense output byte 36 (reduce_motor_power): low nibble (0..10) reduces body rumble,
+    /// high nibble (0..10) reduces adaptive trigger force in 10% steps. Never touches body rumble nibble.
+    /// </summary>
+    public static byte ComputeTriggerMotorPowerByte(byte existingMotorPower, int triggerIntensityPercent)
+    {
+        int clamped = Math.Clamp(triggerIntensityPercent, 0, 100);
+        int lowNibble = existingMotorPower & 0x0F;
+        int gameTrigReduction = Math.Min((existingMotorPower >> 4) & 0x0F, 10);
+        int userTrigReduction = clamped >= 100 ? 0 : Math.Min(((100 - clamped) * 10 + 50) / 100, 10);
+
+        int combined = clamped >= 100
+            ? gameTrigReduction
+            : gameTrigReduction == 0
+                ? userTrigReduction
+                : Math.Min(((100 - clamped) * 10 + gameTrigReduction * clamped + 50) / 100, 10);
+
+        return (byte)(lowNibble | (combined << 4));
+    }
+
+    /// <summary>
+    /// Sends a silent speaker-route primer (audio_control=0x30, speaker_volume=0x00) immediately before
+    /// switching onto the 3.5mm headphone jack route (0x00 + headphone_volume=0x7F) so DualSense BT firmware
+    /// reliably re-arms the headphone DAC after plug-in or idle standby.
+    /// </summary>
+    public static byte[] BuildBt31HeadphonesPrimerReport(ref byte sequence)
+    {
+        var pkt = new byte[BtStateReportLength];
+        pkt[0] = 0x31;
+        pkt[1] = (byte)((sequence++ & 0x0F) << 4);
+        pkt[2] = 0x10;
+        pkt[3 + 0] = 0xA0; // valid_flag0: SPEAKER_VOLUME (0x20) | AUDIO_CONTROL (0x80)
+        pkt[3 + 5] = 0x00; // speaker_volume = 0 (silent primer!)
+        pkt[3 + 7] = 0x30; // audio_control = speaker path leg of re-arm toggle
+        Crc32DualSense.WriteOutputCrc(pkt);
+        return pkt;
+    }
+
+    /// <summary>
     /// Builds a 78-byte Bluetooth 0x31 state report from a 47-byte USB 0x02 payload (bytes 1..47).
     /// Supports lightbar RGB, player LEDs, Mute button orange LED (0=off, 1=solid, 2=pulse),
-    /// adaptive trigger overrides, and voice-coil haptics unmuting while streaming.
+    /// adaptive trigger overrides, hardware trigger strength scaling, 3.5mm headset jack routing,
+    /// Auto/Manual speaker amp gain, and voice-coil haptics unmuting while streaming.
     /// </summary>
     public static byte[] BuildBt31StateReport(
         ReadOnlySpan<byte> usbPayload47,
@@ -80,7 +119,16 @@ public static class DualSenseBtPackets
         bool instantPlayerLeds = false,
         bool unlockAudioPower = true,
         bool micCaptureActive = false,
-        int micVolumePercent = 100)
+        int micVolumePercent = 100,
+        bool headsetMicPlugged = false,
+        bool headphonesOnlyAudio = false,
+        bool speakerGainAuto = false,
+        byte? gameSpeakerVolume = null,
+        byte? gameAudioControl2 = null,
+        int speakerManualGain = 2,
+        bool closeSpeakerRoute = false,
+        int adaptiveTriggerIntensityPercent = 100,
+        bool updateTriggerMotorPower = false)
     {
         var pkt = new byte[BtStateReportLength];
         pkt[0] = 0x31;
@@ -90,23 +138,28 @@ public static class DualSenseBtPackets
         int copyLen = Math.Min(usbPayload47.Length, 63);
         usbPayload47[..copyLen].CopyTo(pkt.AsSpan(3));
         // Mask Bluetooth-unsafe microphone/audio-return bits from USB 0x02 payloads (0x40 mic vol, audio_control mic
-        // routing bits 0..2, and audio_control2 bit 0x08 which enables 100 Hz non-HID BT audio-return packets!).
+        // routing bits 0..2, and audio_control2 bit 0x08).
         pkt[3 + 0] &= unchecked((byte)~0x40);
         pkt[3 + 7] &= unchecked((byte)~0x07);
         pkt[3 + 37] &= unchecked((byte)~0x08);
 
         // Ensure payload offsets match DualSense state struct starting at pkt[3]:
-        // Assert power-save / 0 dB motor attenuation on unlock & stream transitions (NEVER set audio_control2 bit 0x08,
-        // which turns on 100 Hz BT audio-return packets on the HID input pipe!).
+        // Assert power-save / motor power on unlock, stream transitions, or trigger intensity updates.
         if (unlockAudioPower || unlockLightbarSetup)
         {
             pkt[3 + 1] |= 0x42; // valid_flag1: POWER_SAVE (0x02) | MOTOR_POWER (0x40)
             pkt[3 + 9] &= unchecked((byte)~0x8C); // Clear HAPTICS(0x04)|AUDIO(0x08)|MUTE(0x80)
-            pkt[3 + 36] = 0x00; // reduce_motor_power: 0 = full 100% rumble/haptics & trigger strength
+            pkt[3 + 36] = ComputeTriggerMotorPowerByte(0x00, adaptiveTriggerIntensityPercent);
+        }
+        else if (updateTriggerMotorPower)
+        {
+            pkt[3 + 1] &= unchecked((byte)~0x02);
+            pkt[3 + 1] |= 0x40; // MOTOR_POWER_ENABLE
+            pkt[3 + 36] = ComputeTriggerMotorPowerByte(pkt[3 + 36], adaptiveTriggerIntensityPercent);
         }
         else
         {
-            // Never let a game's raw 0x02 payload re-enable power_save mute or motor attenuation mid-stream
+            // Never let a game's raw 0x02 payload re-enable power_save mute or clobber motor attenuation mid-stream
             pkt[3 + 1] &= unchecked((byte)~0x42);
         }
 
@@ -121,26 +174,67 @@ public static class DualSenseBtPackets
 
         if (speakerActive)
         {
-            // Keep speaker volume maxed & route output cleanly (0x38 = internal speaker, 0x00 = headset jack).
-            pkt[3 + 0] |= 0xA0; // valid speaker vol + audio control flags
-            pkt[3 + 1] |= 0x80; // valid_flag1: AUDIO_CONTROL2_ENABLE (speaker preamp gain)
-            pkt[3 + 5] = 0x64;  // speaker volume = 100
-            byte route = headphonesPlugged ? (byte)0x00 : (byte)0x38;
-            pkt[3 + 7] = (byte)((pkt[3 + 7] & ~0x38) | route);
-            pkt[3 + 37] = (byte)((pkt[3 + 37] & ~0x07) | 0x02); // +6 dB speaker preamp gain (bit 0x08 stays 0!)
+            if (headphonesPlugged)
+            {
+                // Route stereo audio to 3.5mm headset jack with full headphone DAC volume (0x7F)!
+                pkt[3 + 0] |= 0x90; // valid_flag0: HEADPHONE_VOLUME (0x10) | AUDIO_CONTROL (0x80)
+                pkt[3 + 4] = 0x7F;  // headphone_volume = max (0x7F)
+                pkt[3 + 7] = (byte)(pkt[3 + 7] & ~0x38); // output path 0x00 = headphones
+                if (headphonesOnlyAudio)
+                {
+                    pkt[3 + 0] |= 0x20;
+                    pkt[3 + 5] = 0x00; // keep internal speaker muted
+                }
+            }
+            else if (headphonesOnlyAudio)
+            {
+                // Headphones-Only mode while unplugged: keep internal speaker strictly silent!
+                pkt[3 + 0] |= 0xA0;
+                pkt[3 + 5] = 0x00;
+                pkt[3 + 7] = (byte)(pkt[3 + 7] & ~0x38);
+            }
+            else
+            {
+                // Route audio to internal DualSense speaker (0x38 / 0x30) with Auto (game) or Manual (1..7) gain!
+                pkt[3 + 0] |= 0xA0; // valid_flag0: SPEAKER_VOLUME (0x20) | AUDIO_CONTROL (0x80)
+                pkt[3 + 7] = (byte)((pkt[3 + 7] & ~0x38) | 0x38); // internal speaker path
+                if (speakerGainAuto)
+                {
+                    pkt[3 + 5] = gameSpeakerVolume ?? (byte)0x64;
+                    if (gameAudioControl2.HasValue)
+                    {
+                        pkt[3 + 1] |= 0x80; // AUDIO_CONTROL2_ENABLE
+                        pkt[3 + 37] = (byte)(gameAudioControl2.Value & ~0x08);
+                    }
+                }
+                else
+                {
+                    pkt[3 + 5] = 0x64; // full speaker volume
+                    pkt[3 + 1] |= 0x80; // AUDIO_CONTROL2_ENABLE
+                    byte clampedGain = (byte)Math.Clamp(speakerManualGain, 1, 7);
+                    pkt[3 + 37] = (byte)((pkt[3 + 37] & ~0x0F) | clampedGain);
+                }
+            }
+        }
+        else if (closeSpeakerRoute)
+        {
+            // Cleanly close internal speaker amp route when playback stops so the speaker doesn't stay biased open.
+            pkt[3 + 0] |= 0xA0; // SPEAKER_VOLUME | AUDIO_CONTROL
+            pkt[3 + 5] = 0x00;
+            pkt[3 + 7] = (byte)(pkt[3 + 7] & ~0x38);
         }
 
         if (micCaptureActive)
         {
             // Enable DualSense Bluetooth microphone capture (48 kHz Opus frames arrive on BT 0x31 with byte1 bit 0x02,
-            // safely isolated from HID controller input!). Auto-selects headset mic if plugged in, else internal mic array.
-            // Sony DualSense hardware mic volume register range is 0x00..0x30 (0x30 = 100%).
+            // safely isolated from HID controller input!). Select headset mic (0x02) ONLY when a TRRS headset mic is
+            // actually detected (status bit 0x02), so TRS headphone-only plugs keep the built-in mic array active!
             int clampedPct = Math.Clamp(micVolumePercent, 0, 100);
             byte hwMicVol = (byte)((clampedPct * 0x30 + 50) / 100);
             pkt[3 + 0] |= 0xC0; // valid_flag0: MIC_VOLUME (0x40) | AUDIO_CONTROL (0x80)
             pkt[3 + 1] |= 0x02; // valid_flag1: POWER_SAVE_CONTROL (0x02)
             pkt[3 + 6] = hwMicVol;
-            pkt[3 + 7] = (byte)((pkt[3 + 7] & ~0x03) | (headphonesPlugged ? 0x02 : 0x01)); // 0x01=internal mic, 0x02=headset mic
+            pkt[3 + 7] = (byte)((pkt[3 + 7] & ~0x03) | (headsetMicPlugged ? 0x02 : 0x01)); // 0x01=internal mic, 0x02=TRRS headset mic
             pkt[3 + 9] &= unchecked((byte)~0x9C); // ensure mic (0x10), audio (0x08), haptics (0x04), mute (0x80) stay unmuted
         }
         else if (unlockAudioPower)

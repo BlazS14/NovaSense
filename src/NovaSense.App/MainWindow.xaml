@@ -316,7 +316,7 @@
                                     <ProgressBar x:Name="OverviewSpkL" Minimum="0" Maximum="100" Value="0" Height="7" Foreground="{StaticResource GreenBrush}" Margin="0,0,0,5" />
                                     <ProgressBar x:Name="OverviewSpkR" Minimum="0" Maximum="100" Value="0" Height="7" Foreground="{StaticResource GreenBrush}" Margin="0,0,0,12" />
 
-                                    <Grid Margin="0,0,0,10">
+                                    <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
@@ -328,6 +328,18 @@
                                         <TextBlock Grid.Column="2" x:Name="HapticsGainVal" Text="100%" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0" />
                                         <Button Grid.Column="3" Content="Test" Click="OnTestHapticsClick" Padding="10,4" ToolTip="Send a crisp Left → Right → Both HD haptics pulse to test strength" />
                                     </Grid>
+
+                                    <Grid Margin="0,0,0,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="34" />
+                                        </Grid.ColumnDefinitions>
+                                        <CheckBox Grid.Column="0" x:Name="SpeakerGainAutoCheck" Content="Auto Speaker Gain" Margin="0,0,10,0" VerticalAlignment="Center" Checked="OnSpeakerAudioOptionChanged" Unchecked="OnSpeakerAudioOptionChanged" ToolTip="When ON, honors each game's native speaker volume &amp; preamp gain. Uncheck to set manual preamp gain (1–7)." />
+                                        <Slider Grid.Column="1" x:Name="SpeakerGainSlider" Minimum="1" Maximum="7" TickFrequency="1" IsSnapToTickEnabled="True" Value="4" ValueChanged="OnSpeakerGainSliderChanged" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" x:Name="SpeakerGainVal" Text="Auto" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <CheckBox x:Name="HeadphonesOnlyCheck" Content="Headphones-Only Mode (mute controller speaker; play only via 3.5mm jack)" FontSize="11.5" Margin="0,0,0,8" Checked="OnSpeakerAudioOptionChanged" Unchecked="OnSpeakerAudioOptionChanged" />
 
                                     <Grid>
                                         <TextBlock x:Name="OverviewMicBadge" Text="Mic: Active" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
@@ -494,13 +506,21 @@
 
                                 <Grid Margin="0,12,0,0">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="155" />
+                                        <ColumnDefinition Width="170" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="52" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Pulse / Vibration Speed" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-                                    <Slider Grid.Column="1" x:Name="TriggerHzSlider" Minimum="5" Maximum="60" IsSnapToTickEnabled="True" TickFrequency="1" Margin="8,0" ValueChanged="OnTriggerSliderChanged" />
-                                    <TextBlock Grid.Column="2" x:Name="TriggerHzVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Text="Pulse / Vibration Speed" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                                    <Slider Grid.Row="0" Grid.Column="1" x:Name="TriggerHzSlider" Minimum="5" Maximum="60" IsSnapToTickEnabled="True" TickFrequency="1" Margin="8,0" ValueChanged="OnTriggerSliderChanged" />
+                                    <TextBlock Grid.Row="0" Grid.Column="2" x:Name="TriggerHzVal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="1" Text="Global Trigger Force" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="0,8,0,0" ToolTip="Scales ALL native game &amp; custom adaptive trigger resistance (0–100%) in hardware without reducing body rumble or haptics." />
+                                    <Slider Grid.Row="1" Grid.Column="1" x:Name="TriggerIntensitySlider" Minimum="0" Maximum="100" IsSnapToTickEnabled="True" TickFrequency="10" Margin="8,8,8,0" ValueChanged="OnTriggerSliderChanged" />
+                                    <TextBlock Grid.Row="1" Grid.Column="2" x:Name="TriggerIntensityVal" Text="100%" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,8,0,0" />
                                 </Grid>
                             </StackPanel>
                         </Border>

@@ -653,12 +653,20 @@ public sealed class ProtocolTests
         Assert.Equal(0x01, micOn[3 + 7] & 0x03); // internal mic array selected
         Assert.Equal(0x00, micOn[3 + 9] & 0x10); // MUTE_MICROPHONE cleared
 
+        // Existing test updated for HeadsetMicPlugged (TRRS) vs HeadphonesPlugged (TRS)
         var micHalf = DualSenseBtPackets.BuildBt31StateReport(
             empty47, ref seq, hapticsStreaming: false, speakerActive: false, headphonesPlugged: true,
             lightR: 0, lightG: 128, lightB: 255, playerLedMask: 0x04, applyCustomLights: true,
-            unlockAudioPower: true, micCaptureActive: true, micVolumePercent: 50);
+            unlockAudioPower: true, micCaptureActive: true, micVolumePercent: 50, headsetMicPlugged: true);
         Assert.Equal(0x18, micHalf[3 + 6]);        // 50% of 0x30 = 0x18
-        Assert.Equal(0x02, micHalf[3 + 7] & 0x03); // headset mic selected when plugged in
+        Assert.Equal(0x02, micHalf[3 + 7] & 0x03); // TRRS headset mic selected when mic pin detected
+
+        // TRS headphone-only plug (headphonesPlugged=true, headsetMicPlugged=false) MUST keep built-in mic array (0x01)!
+        var micTrs = DualSenseBtPackets.BuildBt31StateReport(
+            empty47, ref seq, hapticsStreaming: false, speakerActive: false, headphonesPlugged: true,
+            lightR: 0, lightG: 128, lightB: 255, playerLedMask: 0x04, applyCustomLights: true,
+            unlockAudioPower: true, micCaptureActive: true, micVolumePercent: 100, headsetMicPlugged: false);
+        Assert.Equal(0x01, micTrs[3 + 7] & 0x03);
 
         var micOff = DualSenseBtPackets.BuildBt31StateReport(
             empty47, ref seq, hapticsStreaming: false, speakerActive: false, headphonesPlugged: false,
@@ -735,5 +743,104 @@ public sealed class ProtocolTests
         cal.FineCenterX = 2.0; // effective center = 136.0
         var (tx, _) = DualSenseInputState.CalibrateStickNormalized(136, 124, cal);
         Assert.InRange(tx, -0.001, 0.001);
+    }
+
+    [Fact]
+    public void HeadsetJackAudio_SetsHeadphoneVolumePrimerAndRouteClose()
+    {
+        var empty47 = new byte[47];
+        byte seq = 2;
+
+        // 1. HeadphonesPrimer toggles speaker route at 0 volume to wake headphone DAC
+        var primer = DualSenseBtPackets.BuildBt31HeadphonesPrimerReport(ref seq);
+        Assert.Equal(0x31, primer[0]);
+        Assert.Equal(0xA0, primer[3 + 0]);
+        Assert.Equal(0x00, primer[3 + 5]);
+        Assert.Equal(0x30, primer[3 + 7]);
+
+        // 2. 3.5mm Headphones route sets HEADPHONE_VOLUME_ENABLE (0x10) + headphone_volume=0x7F + path=0x00
+        var hp = DualSenseBtPackets.BuildBt31StateReport(
+            empty47, ref seq, hapticsStreaming: true, speakerActive: true, headphonesPlugged: true,
+            0, 0, 0, 0, applyCustomLights: false, headphonesOnlyAudio: true);
+        Assert.Equal(0x90, hp[3 + 0] & 0x90); // HEADPHONE_VOLUME | AUDIO_CONTROL
+        Assert.Equal(0x7F, hp[3 + 4]);        // max headphone DAC volume
+        Assert.Equal(0x00, hp[3 + 7] & 0x38); // headphone output path
+        Assert.Equal(0x00, hp[3 + 5]);        // speaker volume muted
+
+        // 3. Auto Speaker Gain honors game's speaker volume & preamp gain (masking bit 0x08!)
+        var spkAuto = DualSenseBtPackets.BuildBt31StateReport(
+            empty47, ref seq, hapticsStreaming: true, speakerActive: true, headphonesPlugged: false,
+            0, 0, 0, 0, applyCustomLights: false, speakerGainAuto: true, gameSpeakerVolume: 0x42, gameAudioControl2: 0x0D);
+        Assert.Equal(0x42, spkAuto[3 + 5]);
+        Assert.Equal(0x05, spkAuto[3 + 37]); // 0x0D & ~0x08 == 0x05
+
+        // 4. Clean speaker route close when playback stops
+        var closed = DualSenseBtPackets.BuildBt31StateReport(
+            empty47, ref seq, hapticsStreaming: false, speakerActive: false, headphonesPlugged: false,
+            0, 0, 0, 0, applyCustomLights: false, closeSpeakerRoute: true);
+        Assert.Equal(0xA0, closed[3 + 0] & 0xA0);
+        Assert.Equal(0x00, closed[3 + 5]);
+        Assert.Equal(0x00, closed[3 + 7] & 0x38);
+    }
+
+    [Fact]
+    public void UacSpeakerGain_ScalesOnlySpeakerChannelsNeverHaptics()
+    {
+        var pipeline = new HapticsAudioPipeline();
+        var pcm = new byte[1024 * 8];
+        for (int i = 0; i < 1024; i++)
+        {
+            short spk = 20000;
+            short hap = 24000;
+            BitConverter.TryWriteBytes(pcm.AsSpan(i * 8 + 0, 2), spk);
+            BitConverter.TryWriteBytes(pcm.AsSpan(i * 8 + 2, 2), spk);
+            BitConverter.TryWriteBytes(pcm.AsSpan(i * 8 + 4, 2), hap);
+            BitConverter.TryWriteBytes(pcm.AsSpan(i * 8 + 6, 2), hap);
+        }
+
+        // Muting Windows UAC1 speaker slider (gain=0.0) MUST zero speaker while keeping HD haptics at full strength!
+        pipeline.PushInterleaved4ChPcm(pcm, speakerGainLinear: 0.0f);
+        Assert.False(pipeline.IsSpeakerActive);
+        Assert.True(pipeline.IsAudioActive);
+        Assert.True(pipeline.HapticsPeakLeft > 0.3f);
+        Assert.Equal(0f, pipeline.SpeakerPeakLeft);
+    }
+
+    [Fact]
+    public void TriggerMotorPowerEdgeButtonsAndImuSanityCheck_WorkAccurately()
+    {
+        // High nibble scales adaptive triggers (60% -> 40% reduction = 4 << 4 = 0x40), preserving low nibble (0x03)
+        Assert.Equal((byte)0x43, DualSenseBtPackets.ComputeTriggerMotorPowerByte(0x03, 60));
+        Assert.Equal((byte)0x05, DualSenseBtPackets.ComputeTriggerMotorPowerByte(0x05, 100));
+        Assert.Equal((byte)0xA2, DualSenseBtPackets.ComputeTriggerMotorPowerByte(0x02, 0));
+
+        // DualSense Edge USB device descriptor reports authentic bcdDevice = 0x0101
+        var edgeDev = DualSenseDescriptors.BuildDeviceDescriptor(DualSenseDescriptors.PidDualSenseEdge);
+        Assert.Equal(0x0101, BitConverter.ToUInt16(edgeDev, 12));
+
+        // DualSense Edge extra buttons (FnL/FnR/L4/R4) & TRRS mic status bits parse cleanly
+        var bt = new byte[78];
+        bt[0] = 0x31;
+        bt[2 + 9] = 0xF0;  // FnLeft | FnRight | LeftPaddle | RightPaddle
+        bt[2 + 53] = 0x07; // Headphones | HeadsetMic | HardwareMicMuted
+        Assert.True(DualSenseInputState.TryParse(bt, out var st));
+        Assert.True(st.FnLeft && st.FnRight && st.LeftPaddle && st.RightPaddle);
+        Assert.True(st.HeadphonesPlugged && st.HeadsetMicPlugged && st.HardwareMicMuted);
+        Assert.True(st.HasAnyUserActivity());
+
+        // Factory 0x05 IMU calibration rejects corrupt excessive bias (> 1024 LSB)
+        var bad05 = new byte[41];
+        bad05[0] = 0x05;
+        BitConverter.TryWriteBytes(bad05.AsSpan(1, 2), (short)5000); // corrupt pitch bias
+        BitConverter.TryWriteBytes(bad05.AsSpan(7, 2), (short)10000);
+        BitConverter.TryWriteBytes(bad05.AsSpan(9, 2), (short)-10000);
+        BitConverter.TryWriteBytes(bad05.AsSpan(11, 2), (short)10000);
+        BitConverter.TryWriteBytes(bad05.AsSpan(13, 2), (short)-10000);
+        BitConverter.TryWriteBytes(bad05.AsSpan(15, 2), (short)10000);
+        BitConverter.TryWriteBytes(bad05.AsSpan(17, 2), (short)-10000);
+        BitConverter.TryWriteBytes(bad05.AsSpan(19, 2), (short)540);
+        BitConverter.TryWriteBytes(bad05.AsSpan(21, 2), (short)540);
+        var imu = new ImuCalibration();
+        Assert.False(imu.LoadFromFeature05(bad05));
     }
 }

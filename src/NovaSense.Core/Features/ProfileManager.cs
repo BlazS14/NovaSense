@@ -105,6 +105,7 @@ public sealed class ProfileManager
             if (matched.LeftTriggerPreset.HasValue) effective.LeftTriggerPreset = matched.LeftTriggerPreset.Value;
             if (matched.RightTriggerPreset.HasValue) effective.RightTriggerPreset = matched.RightTriggerPreset.Value;
             if (matched.YieldToGameTriggers.HasValue) effective.YieldToGameTriggers = matched.YieldToGameTriggers.Value;
+            if (matched.AdaptiveTriggerIntensityPercent.HasValue) effective.AdaptiveTriggerIntensityPercent = matched.AdaptiveTriggerIntensityPercent.Value;
             if (matched.LeftStickCurve.HasValue) effective.LeftStickCurve = matched.LeftStickCurve.Value;
             if (matched.RightStickCurve.HasValue) effective.RightStickCurve = matched.RightStickCurve.Value;
             if (matched.HapticsGain.HasValue) effective.HapticsGain = matched.HapticsGain.Value;

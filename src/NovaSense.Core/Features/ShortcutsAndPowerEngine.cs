@@ -186,6 +186,10 @@ public sealed class ShortcutsAndPowerEngine
         ControllerChord.MuteL1 => input.MuteButton && input.L1,
         ControllerChord.MuteR1 => input.MuteButton && input.R1,
         ControllerChord.CreateOptions => input.Create && input.Options,
+        ControllerChord.EdgeFnLeft => input.FnLeft,
+        ControllerChord.EdgeFnRight => input.FnRight,
+        ControllerChord.EdgeLeftPaddle => input.LeftPaddle,
+        ControllerChord.EdgeRightPaddle => input.RightPaddle,
         _ => false
     };
 
@@ -219,6 +223,10 @@ public sealed class ShortcutsAndPowerEngine
         ControllerChord.MuteL1 => "Mute + L1",
         ControllerChord.MuteR1 => "Mute + R1",
         ControllerChord.CreateOptions => "Create + Options",
+        ControllerChord.EdgeFnLeft => "Edge Fn Left",
+        ControllerChord.EdgeFnRight => "Edge Fn Right",
+        ControllerChord.EdgeLeftPaddle => "Edge Left Paddle (L4)",
+        ControllerChord.EdgeRightPaddle => "Edge Right Paddle (R4)",
         _ => chord.ToString()
     };
 

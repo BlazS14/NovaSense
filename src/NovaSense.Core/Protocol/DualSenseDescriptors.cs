@@ -139,6 +139,12 @@ public static class DualSenseDescriptors
         var desc = Convert.FromHexString("12010002000000404c05e60c000101020001");
         desc[10] = (byte)(pid & 0xFF);
         desc[11] = (byte)(pid >> 8);
+        if (pid == PidDualSenseEdge)
+        {
+            // Authentic Sony DualSense Edge USB bcdDevice = 0x0101 (also avoids Windows descriptor cache collisions).
+            desc[12] = 0x01;
+            desc[13] = 0x01;
+        }
         if (hasSerial)
             desc[16] = 3; // iSerialNumber = string descriptor index 3
         return desc;

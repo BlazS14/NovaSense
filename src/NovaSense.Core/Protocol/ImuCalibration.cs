@@ -59,15 +59,24 @@ public sealed class ImuCalibration
         double sensY = yawPlus - yawMinus;
         double sensZ = rollPlus - rollMinus;
 
-        // Validate against synthetic/fallback 0x05 blobs where speed or sensitivity is zero
+        // Validate against synthetic/fallback 0x05 blobs and corrupt factory tables (SDL3 bounds check):
+        // reject excessive resting bias (>1024 LSB) or sensitivities off by more than ±50% from nominal!
         if (speed2x < 100.0 || sensX < 500.0 || sensY < 500.0 || sensZ < 500.0)
+            return false;
+        if (Math.Abs((int)pitchBias) > 1024 || Math.Abs((int)yawBias) > 1024 || Math.Abs((int)rollBias) > 1024)
             return false;
 
         // Nominal DualSense sensitivity is ~16.384 LSB per deg/s (1024 / 62.5)
         const double nominalLsbPerDegSec = 16.384;
-        double sx = Math.Clamp((nominalLsbPerDegSec * speed2x) / sensX, 0.5, 2.0);
-        double sy = Math.Clamp((nominalLsbPerDegSec * speed2x) / sensY, 0.5, 2.0);
-        double sz = Math.Clamp((nominalLsbPerDegSec * speed2x) / sensZ, 0.5, 2.0);
+        double rawSx = (nominalLsbPerDegSec * speed2x) / sensX;
+        double rawSy = (nominalLsbPerDegSec * speed2x) / sensY;
+        double rawSz = (nominalLsbPerDegSec * speed2x) / sensZ;
+        if (rawSx < 0.5 || rawSx > 1.5 || rawSy < 0.5 || rawSy > 1.5 || rawSz < 0.5 || rawSz > 1.5)
+            return false;
+
+        double sx = rawSx;
+        double sy = rawSy;
+        double sz = rawSz;
 
         lock (_lock)
         {

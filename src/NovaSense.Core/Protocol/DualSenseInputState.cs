@@ -41,6 +41,11 @@ public sealed record DualSenseInputState
     public bool PsButton { get; init; }
     public bool TouchpadButton { get; init; }
     public bool MuteButton { get; init; }
+    // DualSense Edge extra buttons (btn2 bits 4..7)
+    public bool FnLeft { get; init; }
+    public bool FnRight { get; init; }
+    public bool LeftPaddle { get; init; }
+    public bool RightPaddle { get; init; }
 
     // 6-Axis IMU (signed 16-bit LE)
     public short GyroX { get; init; }  // Pitch
@@ -61,12 +66,15 @@ public sealed record DualSenseInputState
     public bool IsPluggedInHold { get; init; }
     public bool IsChargeFault { get; init; }
     public bool HeadphonesPlugged { get; init; }
+    public bool HeadsetMicPlugged { get; init; }
+    public bool HardwareMicMuted { get; init; }
 
     public bool HasAnyUserActivity()
     {
         if (DpadHat != 8 || Square || Cross || Circle || Triangle ||
             L1 || R1 || L2Digital || R2Digital || Create || Options ||
             L3 || R3 || PsButton || TouchpadButton || MuteButton ||
+            FnLeft || FnRight || LeftPaddle || RightPaddle ||
             Touch0.Active || Touch1.Active || LeftTrigger > 12 || RightTrigger > 12)
         {
             return true;
@@ -137,6 +145,8 @@ public sealed record DualSenseInputState
         };
 
         bool headphonesPlugged = (report[p + 53] & 0x01) != 0;
+        bool headsetMicPlugged = (report[p + 53] & 0x02) != 0;
+        bool hardwareMicMuted = (report[p + 53] & 0x04) != 0;
 
         state = new DualSenseInputState
         {
@@ -162,6 +172,10 @@ public sealed record DualSenseInputState
             PsButton = (btn2 & 0x01) != 0,
             TouchpadButton = (btn2 & 0x02) != 0,
             MuteButton = (btn2 & 0x04) != 0,
+            FnLeft = (btn2 & 0x10) != 0,
+            FnRight = (btn2 & 0x20) != 0,
+            LeftPaddle = (btn2 & 0x40) != 0,
+            RightPaddle = (btn2 & 0x80) != 0,
             GyroX = gx,
             GyroY = gy,
             GyroZ = gz,
@@ -177,7 +191,9 @@ public sealed record DualSenseInputState
             IsBatteryFull = isFull,
             IsPluggedInHold = isPluggedInHold,
             IsChargeFault = isChargeFault,
-            HeadphonesPlugged = headphonesPlugged
+            HeadphonesPlugged = headphonesPlugged,
+            HeadsetMicPlugged = headsetMicPlugged,
+            HardwareMicMuted = hardwareMicMuted
         };
         return true;
     }
