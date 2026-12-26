@@ -11,11 +11,17 @@ public static class DualSenseBtPackets
 {
     public const int BtStateReportLength = 78;
     public const int BtUnlock32Length = 142;
+    public const int BtHapticsOnly32Length = 142;
     public const int BtCompactHaptics33Length = 206;
     public const int BtAudio39Length = 547;
     public const int HapticsBlockBytes = 64;     // 32 stereo sbyte pairs @ 3 kHz (10.666 ms)
     public const int HapticsTwoBlockBytes = 128; // 64 stereo sbyte pairs @ 3 kHz (21.333 ms)
     public const int OpusFrameBytes = 200;       // 10 ms CELT @ 160 kbps
+    /// <summary>
+    /// Maximum valid 7-bit controller-side audio buffer length (127 / 0x7F ≈ 32 ms) so Windows PC
+    /// Bluetooth HCI/L2CAP jitter never starves the DualSense's internal Opus/haptics playback buffer.
+    /// </summary>
+    public const byte DefaultAudioBufferLength = 127;
 
     /// <summary>
     /// Builds a 142-byte Bluetooth 0x32 lightbar unlock packet (sub-block tag 0x90, len 0x3F).
@@ -305,6 +311,42 @@ public static class DualSenseBtPackets
     }
 
     /// <summary>
+    /// Builds a 142-byte Bluetooth 0x32 2-block HD haptics-only report (no Opus speaker bytes).
+    /// Uses 74% LESS Bluetooth radio airtime than 547-byte 0x39 (53 kbps vs 205 kbps!), keeping
+    /// Bluetooth &amp; 2.4 GHz wireless mice lag-free whenever only haptics are playing.
+    /// </summary>
+    public static byte[] BuildBt32HapticsOnlyReport(
+        ref byte sequence,
+        ref byte blockCounter,
+        ReadOnlySpan<sbyte> haptics128,
+        byte audioBufferLength = DefaultAudioBufferLength,
+        bool micCaptureActive = false)
+    {
+        var pkt = new byte[BtHapticsOnly32Length];
+        pkt[0] = 0x32;
+        pkt[1] = (byte)((sequence++ & 0x0F) << 4);
+        pkt[2] = 0x91; // audio control sub-packet (0x11 | 1<<7)
+        pkt[3] = 0x04; // popcount(0x66)
+        pkt[4] = micCaptureActive ? (byte)0x67 : (byte)0x66; // bit 0 = BT mic uplink
+        byte bufLen = Math.Clamp(audioBufferLength, (byte)16, (byte)127);
+        pkt[5] = bufLen;
+        pkt[6] = bufLen;
+
+        blockCounter = unchecked((byte)(blockCounter + 2));
+        pkt[7] = blockCounter;
+
+        // Haptics sub-block header: 0xD2 0x40 (2 blocks = 64 stereo samples = 128 bytes)
+        pkt[8] = 0xD2;
+        pkt[9] = 0x40;
+        int hapLen = Math.Min(haptics128.Length, HapticsTwoBlockBytes);
+        for (int i = 0; i < hapLen; i++)
+            pkt[10 + i] = unchecked((byte)haptics128[i]);
+
+        Crc32DualSense.WriteOutputCrc(pkt);
+        return pkt;
+    }
+
+    /// <summary>
     /// Builds a compact 206-byte Bluetooth 0x33 2-block HD haptics-only report (no Opus speaker bytes).
     /// Reduces Bluetooth airtime by 62.4% compared to 0x39 (547B), enabling up to 5 simultaneous
     /// wireless DualSense controllers on a single Bluetooth adapter without input latency spikes.
@@ -313,7 +355,7 @@ public static class DualSenseBtPackets
         ref byte sequence,
         ref byte blockCounter,
         ReadOnlySpan<sbyte> haptics128,
-        byte audioBufferLength = 48,
+        byte audioBufferLength = DefaultAudioBufferLength,
         bool micCaptureActive = false)
     {
         var pkt = new byte[BtCompactHaptics33Length];
@@ -345,8 +387,8 @@ public static class DualSenseBtPackets
 
     /// <summary>
     /// Builds a 547-byte Bluetooth 0x39 dual-block haptics + optional Opus speaker packet.
-    /// Uses protocol-verified AudioBufferLength = 48 (0x30, valid range 16..127) in pkt[5..8]
-    /// so the controller's internal Opus & haptics jitter buffer stays locked without static or underruns.
+    /// Uses AudioBufferLength = 127 (0x7F, valid range 16..127) in pkt[5..8]
+    /// so the controller's internal Opus &amp; haptics jitter buffer absorbs Windows PC BT jitter without static.
     /// </summary>
     public static byte[] BuildBt39AudioReport(
         ref byte sequence,
@@ -356,7 +398,7 @@ public static class DualSenseBtPackets
         ReadOnlySpan<byte> opusFrame2,
         bool speakerActive,
         bool headphonesPlugged,
-        byte audioBufferLength = 48,
+        byte audioBufferLength = DefaultAudioBufferLength,
         bool micCaptureActive = false)
     {
         var pkt = new byte[BtAudio39Length];

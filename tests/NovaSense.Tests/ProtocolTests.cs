@@ -250,10 +250,10 @@ public sealed class ProtocolTests
         Assert.Equal(547, pkt.Length);
         Assert.Equal(0x39, pkt[0]);
         Assert.Equal(0x7E, pkt[4]); // Bit 0 = 0 (mic duplex OFF) even while speaker plays -> zero unwanted BT mic traffic!
-        Assert.Equal(48, pkt[5]);   // Protocol-verified DualSense BT AudioBufferLength (48 / 0x30)
-        Assert.Equal(48, pkt[6]);
-        Assert.Equal(48, pkt[7]);
-        Assert.Equal(48, pkt[8]);
+        Assert.Equal(127, pkt[5]);  // Maximum valid 7-bit controller AudioBufferLength (127 / 0x7F ≈ 32 ms)
+        Assert.Equal(127, pkt[6]);
+        Assert.Equal(127, pkt[7]);
+        Assert.Equal(127, pkt[8]);
         Assert.Equal(0xD2, pkt[10]);
         Assert.Equal(0x40, pkt[11]);
         Assert.Equal(0xD3, pkt[140]);
@@ -906,5 +906,51 @@ public sealed class ProtocolTests
         Assert.True(DualSenseUsbNvsCalibrator.MatchesCalibrationResponse([0x83, 0x01, 0x01, 0x01], 0x83010101));
         Assert.True(DualSenseUsbNvsCalibrator.MatchesCalibrationResponse([0x83, 0x01, 0x02, 0x02], 0x83010202));
         Assert.False(DualSenseUsbNvsCalibrator.MatchesCalibrationResponse([0x83, 0x01, 0x01, 0xFF], 0x83010102));
+    }
+
+    [Fact]
+    public void CompactBt32HapticsOnly_AndWasapiDitherSilenceGate_PreventBtRadioFlooding()
+    {
+        // 1. 142-byte 0x32 haptics-only packet matches DS5Dongle layout with valid CRC32 (74% less BT airtime than 0x39!)
+        var hap = new sbyte[128];
+        hap[0] = 42;
+        hap[127] = -42;
+        byte seq = 3;
+        byte blk = 10;
+
+        var pkt = DualSenseBtPackets.BuildBt32HapticsOnlyReport(ref seq, ref blk, hap, micCaptureActive: false);
+        Assert.Equal(142, pkt.Length);
+        Assert.Equal(0x32, pkt[0]);
+        Assert.Equal((byte)(3 << 4), pkt[1]);
+        Assert.Equal(0x91, pkt[2]);
+        Assert.Equal(0x04, pkt[3]);
+        Assert.Equal(0x66, pkt[4]);
+        Assert.Equal(127, pkt[5]);
+        Assert.Equal(127, pkt[6]);
+        Assert.Equal(12, pkt[7]);
+        Assert.Equal(0xD2, pkt[8]);
+        Assert.Equal(0x40, pkt[9]);
+        Assert.Equal(42, unchecked((sbyte)pkt[10]));
+        Assert.Equal(-42, unchecked((sbyte)pkt[137]));
+        Assert.Equal(Crc32DualSense.Compute(Crc32DualSense.OutputSeed, pkt.AsSpan(0, 138)), BitConverter.ToUInt32(pkt, 138));
+
+        // Mic uplink sets bit 0 (0x67)
+        var pktMic = DualSenseBtPackets.BuildBt32HapticsOnlyReport(ref seq, ref blk, hap, micCaptureActive: true);
+        Assert.Equal(0x67, pktMic[4]);
+
+        // 2. Windows WASAPI mixer ±8 LSB dither MUST stay gated off (0 kbps idle BT TX!)
+        var pipeline = new HapticsAudioPipeline();
+        var ditherPcm = new byte[480 * 8];
+        for (int i = 0; i < 480; i++)
+        {
+            short d = (short)((i % 2 == 0) ? 5 : -5);
+            BitConverter.TryWriteBytes(ditherPcm.AsSpan(i * 8 + 0, 2), d);
+            BitConverter.TryWriteBytes(ditherPcm.AsSpan(i * 8 + 2, 2), d);
+            BitConverter.TryWriteBytes(ditherPcm.AsSpan(i * 8 + 4, 2), d);
+            BitConverter.TryWriteBytes(ditherPcm.AsSpan(i * 8 + 6, 2), d);
+        }
+        pipeline.PushInterleaved4ChPcm(ditherPcm);
+        Assert.False(pipeline.IsAudioActive);
+        Assert.False(pipeline.IsSpeakerActive);
     }
 }

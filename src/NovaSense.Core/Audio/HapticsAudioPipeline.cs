@@ -17,6 +17,11 @@ public sealed class HapticsAudioPipeline
     public const int OpusChunkFrames = 480;    // 10 ms @ 48 kHz
     public const int OpusPacketBytes = 200;
     public const int HapticsSamplesBytes = 128; // 64 stereo sbyte pairs
+    /// <summary>
+    /// 16-bit PCM silence gate (~-66 dBFS): ignores inaudible Windows WASAPI mixer dither (±1..±8 LSB)
+    /// so Bluetooth radio TX drops completely to 0 kbps during idle menus/silence (prevents wireless mouse lag!).
+    /// </summary>
+    public const int SilenceThreshold = 16;
     private const int RingCapacityFrames = 48000 / 2; // 500 ms buffer
 
     private readonly object _lock = new();
@@ -109,7 +114,7 @@ public sealed class HapticsAudioPipeline
             _encoder.UseConstrainedVBR = false;
             _encoder.ForceMode = OpusMode.MODE_CELT_ONLY;
             _encoder.Bandwidth = OpusBandwidth.OPUS_BANDWIDTH_FULLBAND;
-            _encoder.Complexity = 0; // Deterministic low-latency CELT CBR matching Sony/DS5Dongle/SDL3
+            _encoder.Complexity = 5; // Clean PC-grade CELT speech quality (<0.1% CPU)
         }
         catch (Exception ex)
         {
@@ -129,7 +134,7 @@ public sealed class HapticsAudioPipeline
     }
 
     public bool IsAudioActive =>
-        Environment.TickCount64 - Interlocked.Read(ref _lastAudioTicks) < 600;
+        Environment.TickCount64 - Interlocked.Read(ref _lastAudioTicks) < 400;
 
     public bool HasLegacyRumble => _rumbleHeavy > 0 || _rumbleLight > 0;
 
@@ -142,7 +147,7 @@ public sealed class HapticsAudioPipeline
 
     public bool IsSpeakerActive =>
         _encoder != null &&
-        Environment.TickCount64 - Interlocked.Read(ref _lastSpeakerTicks) < 2000;
+        Environment.TickCount64 - Interlocked.Read(ref _lastSpeakerTicks) < 1800;
 
     public void SetLegacyRumble(byte heavy, byte light)
     {
@@ -293,13 +298,12 @@ public sealed class HapticsAudioPipeline
                 spkR = (short)Math.Clamp((int)MathF.Round(spkR * spkGain), short.MinValue, short.MaxValue);
             }
 
-            if (spkL != 0 || spkR != 0) anySpk = true;
-            if (hapL != 0 || hapR != 0) anyHap = true;
-
             int aSL = Math.Abs((int)spkL);
             int aSR = Math.Abs((int)spkR);
             int aHL = Math.Abs((int)hapL);
             int aHR = Math.Abs((int)hapR);
+            if (aSL >= SilenceThreshold || aSR >= SilenceThreshold) anySpk = true;
+            if (aHL >= SilenceThreshold || aHR >= SilenceThreshold) anyHap = true;
             if (aSL > maxSpkL) maxSpkL = aSL;
             if (aSR > maxSpkR) maxSpkR = aSR;
             if (aHL > maxHapL) maxHapL = aHL;

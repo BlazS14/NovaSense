@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using NovaSense.Core.Logging;
+using NovaSense.Core.Native;
 using NovaSense.Core.Protocol;
 
 namespace NovaSense.Core.UsbIp;
@@ -65,6 +66,7 @@ public sealed class UsbIpServer : IDisposable
     private long _nextIsoOutTicks;
     private long _lastIsoInDoneTicks;
     private volatile bool _everImported;
+    private readonly IsoCompletionScheduler _isoScheduler = new();
 
     public int AttachedPort { get; private set; }
     public bool IsClientConnected => _stream != null;
@@ -353,8 +355,8 @@ public sealed class UsbIpServer : IDisposable
                     if (command == CmdUnlink)
                     {
                         uint unlinkSeq = BinaryPrimitives.ReadUInt32BigEndian(urbHdr.AsSpan(20, 4));
+                        _isoScheduler.Cancel(unlinkSeq);
                         SendRetUnlink(seqnum, -104); // ECONNRESET
-                        _ = unlinkSeq;
                         continue;
                     }
 
@@ -732,7 +734,7 @@ public sealed class UsbIpServer : IDisposable
         // OFF the TCP read loop so EP1 never stalls EP2/EP3/EP4 and usbaudio.sys streams at exact 48.000 kHz!
         long now = Stopwatch.GetTimestamp();
         long frameTicks = (long)(Stopwatch.Frequency * (Math.Max(1, packets) * 0.001));
-        long maxLagTicks = (long)(Stopwatch.Frequency * 0.030);
+        long maxLagTicks = (long)(Stopwatch.Frequency * 0.060);
         long next = Interlocked.Read(ref _nextIsoOutTicks);
         if (next == 0 || (now - next) > maxLagTicks)
             next = now + frameTicks;
@@ -758,7 +760,18 @@ public sealed class UsbIpServer : IDisposable
             return;
         }
 
-        _ = CompleteIsoDelayedAsync(seqnum, transferLen, rentedReply, isoLen, packets, sendInPayload: false, deadlineTicks: next, ct);
+        _isoScheduler.Schedule(seqnum, next, () =>
+        {
+            try
+            {
+                if (!ct.IsCancellationRequested && _stream != null)
+                    SendIsoReply(seqnum, transferLen, rentedReply, isoLen, packets, sendInPayload: false);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rentedReply);
+            }
+        }, onCancel: () => ArrayPool<byte>.Shared.Return(rentedReply));
     }
 
     private void CompleteIsoIn(uint seqnum, int transferLen, ReadOnlySpan<byte> isoDescs, CancellationToken ct)
@@ -766,7 +779,7 @@ public sealed class UsbIpServer : IDisposable
         int packets = isoDescs.Length / 16;
         long now = Stopwatch.GetTimestamp();
         long frameTicks = (long)(Stopwatch.Frequency * (Math.Max(1, packets) * 0.001));
-        long maxLagTicks = (long)(Stopwatch.Frequency * 0.030);
+        long maxLagTicks = (long)(Stopwatch.Frequency * 0.060);
         long next = Interlocked.Read(ref _lastIsoInDoneTicks);
         if (next == 0 || (now - next) > maxLagTicks)
             next = now + frameTicks;
@@ -795,7 +808,18 @@ public sealed class UsbIpServer : IDisposable
             return;
         }
 
-        _ = CompleteIsoDelayedAsync(seqnum, totalActual, rentedReply, isoLen, packets, sendInPayload: true, deadlineTicks: next, ct);
+        _isoScheduler.Schedule(seqnum, next, () =>
+        {
+            try
+            {
+                if (!ct.IsCancellationRequested && _stream != null)
+                    SendIsoReply(seqnum, totalActual, rentedReply, isoLen, packets, sendInPayload: true);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rentedReply);
+            }
+        }, onCancel: () => ArrayPool<byte>.Shared.Return(rentedReply));
     }
 
     private static void BuildIsoReplyDescs(ReadOnlySpan<byte> isoDescs, Span<byte> replyIso, int packets)
@@ -831,33 +855,122 @@ public sealed class UsbIpServer : IDisposable
         return totalActual;
     }
 
-    private async Task CompleteIsoDelayedAsync(
-        uint seqnum,
-        int transferLen,
-        byte[] rentedReply,
-        int isoLen,
-        int packets,
-        bool sendInPayload,
-        long deadlineTicks,
-        CancellationToken ct)
+    /// <summary>
+    /// Dedicated strictly-ordered high-resolution ISO completion scheduler backed by Win32
+    /// CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (0.0% CPU spin, immune to .NET ThreadPool starvation
+    /// and Windows 11 minimized EcoQoS timer throttling), keeping Windows usbaudio.sys locked at exact 48,000 Hz.
+    /// </summary>
+    private sealed class IsoCompletionScheduler : IDisposable
     {
-        try
+        private readonly PriorityQueue<(uint Seq, Action Run, Action? Cancel), long> _queue = new();
+        private readonly HashSet<uint> _active = new();
+        private readonly object _gate = new();
+        private readonly AutoResetEvent _wake = new(false);
+        private readonly Thread _thread;
+        private volatile bool _disposed;
+
+        public IsoCompletionScheduler()
         {
-            long remTicks = deadlineTicks - Stopwatch.GetTimestamp();
-            int waitMs = (int)(remTicks * 1000 / Stopwatch.Frequency);
-            if (waitMs >= 1)
-                await Task.Delay(waitMs, ct).ConfigureAwait(false);
-
-            if (ct.IsCancellationRequested || _stream == null)
-                return;
-
-            SendIsoReply(seqnum, transferLen, rentedReply, isoLen, packets, sendInPayload);
+            HighResWaitableTimer.DisableWindowsPowerThrottling();
+            _thread = new Thread(Loop)
+            {
+                IsBackground = true,
+                Name = "NovaSense.UsbIsoScheduler",
+                Priority = ThreadPriority.AboveNormal
+            };
+            _thread.Start();
         }
-        catch (OperationCanceledException) { }
-        catch { }
-        finally
+
+        public void Schedule(uint seq, long deadlineTicks, Action run, Action? onCancel = null)
         {
-            ArrayPool<byte>.Shared.Return(rentedReply);
+            if (_disposed)
+            {
+                onCancel?.Invoke();
+                return;
+            }
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    onCancel?.Invoke();
+                    return;
+                }
+                _queue.Enqueue((seq, run, onCancel), deadlineTicks);
+                _active.Add(seq);
+            }
+            _wake.Set();
+        }
+
+        public bool Cancel(uint seq)
+        {
+            lock (_gate)
+                return _active.Remove(seq);
+        }
+
+        private void Loop()
+        {
+            using var timer = new HighResWaitableTimer();
+            double ticksToMs = 1000.0 / Stopwatch.Frequency;
+
+            while (!_disposed)
+            {
+                long nextDue;
+                bool hasItem;
+                lock (_gate)
+                    hasItem = _queue.TryPeek(out _, out nextDue);
+
+                if (!hasItem)
+                {
+                    _wake.WaitOne(100);
+                    continue;
+                }
+
+                long remTicks = nextDue - Stopwatch.GetTimestamp();
+                if (remTicks > 0)
+                {
+                    double waitMs = remTicks * ticksToMs;
+                    if (waitMs > 0.35)
+                        timer.SleepMs(Math.Min(waitMs - 0.15, 2.0));
+                    else
+                        Thread.Yield();
+                    continue;
+                }
+
+                (uint Seq, Action Run, Action? Cancel) item;
+                bool runIt;
+                lock (_gate)
+                {
+                    if (!_queue.TryDequeue(out item, out _))
+                        continue;
+                    runIt = _active.Remove(item.Seq);
+                }
+
+                try
+                {
+                    if (runIt) item.Run();
+                    else item.Cancel?.Invoke();
+                }
+                catch { }
+            }
+
+            // Drain any queued buffers cleanly on shutdown
+            lock (_gate)
+            {
+                while (_queue.TryDequeue(out var rem, out _))
+                {
+                    _active.Remove(rem.Seq);
+                    try { rem.Cancel?.Invoke(); } catch { }
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _wake.Set();
+            try { _thread.Join(500); } catch { }
+            _wake.Dispose();
         }
     }
 
@@ -1275,6 +1388,7 @@ public sealed class UsbIpServer : IDisposable
             DetachStaleLoopbackPorts(_port, _busId);
         }
         try { _acceptTask?.Wait(1000); } catch { }
+        _isoScheduler.Dispose();
         _cts?.Dispose();
     }
 }

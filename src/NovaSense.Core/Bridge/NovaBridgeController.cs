@@ -1344,9 +1344,11 @@ public sealed class NovaBridgeController : IDisposable
 
             var outputTask = Task.Factory.StartNew(() =>
             {
-                Thread.CurrentThread.Priority = ThreadPriority.Highest;
+                HighResWaitableTimer.DisableWindowsPowerThrottling();
+                Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
+                using var btTimer = new HighResWaitableTimer();
                 if (slotPhaseOffsetMs > 0)
-                    Thread.Sleep(slotPhaseOffsetMs);
+                    btTimer.SleepMs(slotPhaseOffsetMs);
 
                 Span<sbyte> haptics128 = stackalloc sbyte[128];
                 Span<byte> opus1 = stackalloc byte[200];
@@ -1510,11 +1512,15 @@ public sealed class NovaBridgeController : IDisposable
                         }
 
                         bool sendSpeaker = allowSpk && (!eff.HeadphonesOnlyAudio || snapForAudio.HeadphonesPlugged) && hasOpus;
-                        byte[] audioPkt = (!sendSpeaker && useCompact33)
-                            ? DualSenseBtPackets.BuildBt33CompactHapticsReport(ref btSeq, ref blockCounter, haptics128, micCaptureActive: micCaptureActive)
-                            : DualSenseBtPackets.BuildBt39AudioReport(
+                        // Send 142-byte 0x32 haptics-only packet whenever speaker is silent (74% LESS Bluetooth
+                        // airtime than 547-byte 0x39 -> keeps Bluetooth/2.4GHz wireless mice lag-free!), and switch
+                        // seamlessly to 547-byte 0x39 only when speaker/headphone audio is actually active!
+                        byte[] audioPkt = sendSpeaker
+                            ? DualSenseBtPackets.BuildBt39AudioReport(
                                 ref btSeq, ref blockCounter, haptics128, opus1, opus2,
-                                sendSpeaker, snapForAudio.HeadphonesPlugged, micCaptureActive: micCaptureActive);
+                                speakerActive: true, snapForAudio.HeadphonesPlugged, micCaptureActive: micCaptureActive)
+                            : DualSenseBtPackets.BuildBt32HapticsOnlyReport(
+                                ref btSeq, ref blockCounter, haptics128, micCaptureActive: micCaptureActive);
                         _bt.WriteReport(audioPkt);
                         Interlocked.Increment(ref _diagTx39Count);
 
@@ -1533,32 +1539,22 @@ public sealed class NovaBridgeController : IDisposable
                         }
 
                         nextSendMs += twoBlockMs;
-                        double sleepMs = nextSendMs - sw.Elapsed.TotalMilliseconds;
-                        if (sleepMs > 2.0)
-                            Thread.Sleep((int)(sleepMs - 1.5));
-                        while (sw.Elapsed.TotalMilliseconds < nextSendMs && !sessionCts.Token.IsCancellationRequested)
-                            Thread.SpinWait(40);
+                        btTimer.WaitUntil(sw, nextSendMs);
                         if (sw.Elapsed.TotalMilliseconds - nextSendMs > twoBlockMs * 2)
                             nextSendMs = sw.Elapsed.TotalMilliseconds;
                     }
                     else if (micCaptureActive)
                     {
-                        // Assert pkt[4]=0x7F (bit 0 = Bluetooth mic duplex enable!) at 47 Hz with silent haptics
-                        // so the DualSense actively streams 100 Hz 48 kHz Opus mic frames back over BT 0x31!
+                        // Assert bit 0 (0x67) in compact 142-byte 0x32 at 47 Hz with silent haptics
+                        // so the DualSense actively streams 100 Hz 48 kHz Opus mic frames back over BT 0x31
+                        // with 74% less Bluetooth TX airtime than 547-byte 0x39!
                         haptics128.Clear();
-                        opus1.Clear();
-                        opus2.Clear();
-                        var keepAlivePkt = DualSenseBtPackets.BuildBt39AudioReport(
-                            ref btSeq, ref blockCounter, haptics128, opus1, opus2,
-                            speakerActive: false, snapForAudio.HeadphonesPlugged, micCaptureActive: true);
+                        var keepAlivePkt = DualSenseBtPackets.BuildBt32HapticsOnlyReport(
+                            ref btSeq, ref blockCounter, haptics128, micCaptureActive: true);
                         _bt.WriteReport(keepAlivePkt);
 
                         nextSendMs += twoBlockMs;
-                        double sleepMs = nextSendMs - sw.Elapsed.TotalMilliseconds;
-                        if (sleepMs > 2.0)
-                            Thread.Sleep((int)(sleepMs - 1.5));
-                        while (sw.Elapsed.TotalMilliseconds < nextSendMs && !sessionCts.Token.IsCancellationRequested)
-                            Thread.SpinWait(40);
+                        btTimer.WaitUntil(sw, nextSendMs);
                         if (sw.Elapsed.TotalMilliseconds - nextSendMs > twoBlockMs * 2)
                             nextSendMs = sw.Elapsed.TotalMilliseconds;
                     }
@@ -1566,19 +1562,16 @@ public sealed class NovaBridgeController : IDisposable
                     {
                         if (micStopped)
                         {
-                            // Explicitly transmit one 0x39 teardown packet with pkt[4]=0x7E (bit 0 cleared!)
+                            // Explicitly transmit one compact 0x32 teardown packet with bit 0 cleared (0x66)
                             // so the DualSense immediately stops its 100 Hz BT Opus mic uplink when Windows closes the mic.
                             haptics128.Clear();
-                            opus1.Clear();
-                            opus2.Clear();
-                            var stopMicPkt = DualSenseBtPackets.BuildBt39AudioReport(
-                                ref btSeq, ref blockCounter, haptics128, opus1, opus2,
-                                speakerActive: false, snapForAudio.HeadphonesPlugged, micCaptureActive: false);
+                            var stopMicPkt = DualSenseBtPackets.BuildBt32HapticsOnlyReport(
+                                ref btSeq, ref blockCounter, haptics128, micCaptureActive: false);
                             _bt.WriteReport(stopMicPkt);
                         }
                         if (!_audio.IsAudioActive || (sw.Elapsed.TotalMilliseconds - nextSendMs) > twoBlockMs * 2)
                             nextSendMs = sw.Elapsed.TotalMilliseconds;
-                        Thread.Sleep(_audio.IsAudioActive ? 1 : 5);
+                        btTimer.SleepMs(_audio.IsAudioActive ? 1.0 : 5.0);
                     }
                 }
             }, sessionCts.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
