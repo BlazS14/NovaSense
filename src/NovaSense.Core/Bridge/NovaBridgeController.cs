@@ -1376,7 +1376,8 @@ public sealed class NovaBridgeController : IDisposable
                     // Immediately push a 0x31 state report whenever haptics/speaker/mic/jack/trigger-intensity transitions
                     // so the DualSense voice-coil, 3.5mm headphone DAC, & mic DSP respond instantaneously!
                     bool micStopped = _wasMicCaptureActive && !micCaptureActive;
-                    bool speakerClosed = _wasSpeakerActive && !speakerActive;
+                    bool usbAudioOutClosed = !(_usbServer?.IsAudioOutActive ?? false);
+                    bool speakerClosed = _wasSpeakerActive && !speakerActive && (eff.HeadphonesOnlyAudio || usbAudioOutClosed);
                     bool headphonesChanged = curSnapForRate.HeadphonesPlugged != _wasHeadphonesPlugged;
                     bool needHeadphonesPrimer = speakerActive && curSnapForRate.HeadphonesPlugged && (!_wasSpeakerActive || headphonesChanged);
                     bool triggerIntensityChanged = eff.AdaptiveTriggerIntensityPercent != _lastTriggerIntensityPercent;
@@ -1533,9 +1534,11 @@ public sealed class NovaBridgeController : IDisposable
 
                         nextSendMs += twoBlockMs;
                         double sleepMs = nextSendMs - sw.Elapsed.TotalMilliseconds;
-                        if (sleepMs > 1.5)
-                            Thread.Sleep((int)sleepMs);
-                        else if (sleepMs < -twoBlockMs * 2)
+                        if (sleepMs > 2.0)
+                            Thread.Sleep((int)(sleepMs - 1.5));
+                        while (sw.Elapsed.TotalMilliseconds < nextSendMs && !sessionCts.Token.IsCancellationRequested)
+                            Thread.SpinWait(40);
+                        if (sw.Elapsed.TotalMilliseconds - nextSendMs > twoBlockMs * 2)
                             nextSendMs = sw.Elapsed.TotalMilliseconds;
                     }
                     else if (micCaptureActive)
@@ -1552,9 +1555,11 @@ public sealed class NovaBridgeController : IDisposable
 
                         nextSendMs += twoBlockMs;
                         double sleepMs = nextSendMs - sw.Elapsed.TotalMilliseconds;
-                        if (sleepMs > 1.5)
-                            Thread.Sleep((int)sleepMs);
-                        else if (sleepMs < -twoBlockMs * 2)
+                        if (sleepMs > 2.0)
+                            Thread.Sleep((int)(sleepMs - 1.5));
+                        while (sw.Elapsed.TotalMilliseconds < nextSendMs && !sessionCts.Token.IsCancellationRequested)
+                            Thread.SpinWait(40);
+                        if (sw.Elapsed.TotalMilliseconds - nextSendMs > twoBlockMs * 2)
                             nextSendMs = sw.Elapsed.TotalMilliseconds;
                     }
                     else
@@ -1571,7 +1576,8 @@ public sealed class NovaBridgeController : IDisposable
                                 speakerActive: false, snapForAudio.HeadphonesPlugged, micCaptureActive: false);
                             _bt.WriteReport(stopMicPkt);
                         }
-                        nextSendMs = sw.Elapsed.TotalMilliseconds;
+                        if (!_audio.IsAudioActive || (sw.Elapsed.TotalMilliseconds - nextSendMs) > twoBlockMs * 2)
+                            nextSendMs = sw.Elapsed.TotalMilliseconds;
                         Thread.Sleep(_audio.IsAudioActive ? 1 : 5);
                     }
                 }

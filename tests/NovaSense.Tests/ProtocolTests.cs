@@ -222,9 +222,9 @@ public sealed class ProtocolTests
     public void Bt39AndAudioPipeline_ProducesValid547BytePacket()
     {
         var pipeline = new HapticsAudioPipeline();
-        // Push 1200 frames of 4ch 48 kHz sine tone
-        var pcm = new byte[1200 * 8];
-        for (int i = 0; i < 1200; i++)
+        // Push 1600 frames (~33.3 ms) of 4ch 48 kHz sine tone to satisfy the 32 ms speaker jitter priming cushion
+        var pcm = new byte[1600 * 8];
+        for (int i = 0; i < 1600; i++)
         {
             short spk = (short)(Math.Sin(i * 0.1) * 12000);
             short hap = (short)(Math.Sin(i * 0.05) * 20000);
@@ -250,10 +250,10 @@ public sealed class ProtocolTests
         Assert.Equal(547, pkt.Length);
         Assert.Equal(0x39, pkt[0]);
         Assert.Equal(0x7E, pkt[4]); // Bit 0 = 0 (mic duplex OFF) even while speaker plays -> zero unwanted BT mic traffic!
-        Assert.Equal(0x80, pkt[5]); // Hardware-verified DualSense BT DSP unity gain (0x80)
-        Assert.Equal(0x80, pkt[6]);
-        Assert.Equal(0x80, pkt[7]);
-        Assert.Equal(0x80, pkt[8]);
+        Assert.Equal(48, pkt[5]);   // Protocol-verified DualSense BT AudioBufferLength (48 / 0x30)
+        Assert.Equal(48, pkt[6]);
+        Assert.Equal(48, pkt[7]);
+        Assert.Equal(48, pkt[8]);
         Assert.Equal(0xD2, pkt[10]);
         Assert.Equal(0x40, pkt[11]);
         Assert.Equal(0xD3, pkt[140]);
@@ -568,6 +568,18 @@ public sealed class ProtocolTests
         // Stream 40 consecutive 1024-frame blocks (~0.85s) of single-channel right-only mono voice tone (like USB speaker calls!)
         var block = new byte[1024 * 8];
         int sampleIdx = 0;
+        // First 1024 frames alone wait for the 32 ms (1536-frame) jitter priming cushion!
+        for (int i = 0; i < 1024; i++, sampleIdx++)
+        {
+            short voice = (short)(Math.Sin(2.0 * Math.PI * 440.0 * sampleIdx / 48000.0) * 14000);
+            BitConverter.TryWriteBytes(block.AsSpan(i * 8 + 0, 2), (short)0);
+            BitConverter.TryWriteBytes(block.AsSpan(i * 8 + 2, 2), voice);
+            BitConverter.TryWriteBytes(block.AsSpan(i * 8 + 4, 2), (short)0);
+            BitConverter.TryWriteBytes(block.AsSpan(i * 8 + 6, 2), (short)0);
+        }
+        pipeline.PushInterleaved4ChPcm(block);
+        Assert.False(pipeline.TryDequeueTwoBlockPacket(false, hap128, opus1, opus2, out _, 1.0f, headphonesPlugged: false));
+
         for (int p = 0; p < 40; p++)
         {
             for (int i = 0; i < 1024; i++, sampleIdx++)
@@ -768,12 +780,20 @@ public sealed class ProtocolTests
         Assert.Equal(0x00, hp[3 + 7] & 0x38); // headphone output path
         Assert.Equal(0x00, hp[3 + 5]);        // speaker volume muted
 
-        // 3. Auto Speaker Gain honors game's speaker volume & preamp gain (masking bit 0x08!)
+        // 3. Auto Speaker Gain honors game's speaker volume & preamp gain (masking bit 0x08!),
+        //    and falls back to clean +6 dB (0x02) when the game omits AUDIO_CONTROL2.
         var spkAuto = DualSenseBtPackets.BuildBt31StateReport(
             empty47, ref seq, hapticsStreaming: true, speakerActive: true, headphonesPlugged: false,
             0, 0, 0, 0, applyCustomLights: false, speakerGainAuto: true, gameSpeakerVolume: 0x42, gameAudioControl2: 0x0D);
         Assert.Equal(0x42, spkAuto[3 + 5]);
         Assert.Equal(0x05, spkAuto[3 + 37]); // 0x0D & ~0x08 == 0x05
+
+        var spkAutoDefault = DualSenseBtPackets.BuildBt31StateReport(
+            empty47, ref seq, hapticsStreaming: true, speakerActive: true, headphonesPlugged: false,
+            0, 0, 0, 0, applyCustomLights: false, speakerGainAuto: true, gameSpeakerVolume: null, gameAudioControl2: null);
+        Assert.Equal(0x64, spkAutoDefault[3 + 5]);
+        Assert.Equal(0x80, spkAutoDefault[3 + 1] & 0x80);
+        Assert.Equal(0x02, spkAutoDefault[3 + 37]); // Clean Sony stock +6 dB preamp gain
 
         // 4. Clean speaker route close when playback stops
         var closed = DualSenseBtPackets.BuildBt31StateReport(

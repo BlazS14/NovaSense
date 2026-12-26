@@ -13,6 +13,7 @@ namespace NovaSense.Core.Audio;
 public sealed class HapticsAudioPipeline
 {
     public const int FramesPerTwoBlock = 1024; // 21.333 ms @ 48 kHz
+    public const int SpeakerPrimeFrames = FramesPerTwoBlock + 512; // 1536 frames (32 ms) = 10.67 ms jitter cushion above 21.33 ms packet
     public const int OpusChunkFrames = 480;    // 10 ms @ 48 kHz
     public const int OpusPacketBytes = 200;
     public const int HapticsSamplesBytes = 128; // 64 stereo sbyte pairs
@@ -27,11 +28,14 @@ public sealed class HapticsAudioPipeline
     private int _hapWrite;
     private int _hapRead;
     private int _hapCount;
+    private bool _spkPrimed;
 
-    private readonly short[] _opusResampled = new short[OpusChunkFrames * 2 * 2]; // 960 stereo frames (2 x 480)
+    private readonly float[] _opusResampled = new float[OpusChunkFrames * 2 * 2]; // 960 stereo float frames (2 x 480)
     // Continuous 2-frame boundary history for click-free Catmull-Rom cubic 1024->960 resampling across packets
-    private short _prevSpkL0, _prevSpkL1, _prevSpkR0, _prevSpkR1;
+    private float _prevSpkL0, _prevSpkL1, _prevSpkR0, _prevSpkR1;
     private bool _hasPrevSpk;
+    private long _lastSpkLeftSignalTicks;
+    private long _lastSpkRightSignalTicks;
 
     private readonly IOpusEncoder? _encoder;
     private readonly IOpusDecoder? _micDecoder;
@@ -99,12 +103,13 @@ public sealed class HapticsAudioPipeline
         try
         {
             _encoder = OpusCodecFactory.CreateEncoder(48000, 2, OpusApplication.OPUS_APPLICATION_RESTRICTED_LOWDELAY);
-            _encoder.Bitrate = 160000;
+            _encoder.ExpertFrameDuration = OpusFramesize.OPUS_FRAMESIZE_10_MS;
+            _encoder.Bitrate = OpusPacketBytes * 8 * 100; // Exact 160 kbps -> 200 bytes per 10 ms frame
             _encoder.UseVBR = false;
             _encoder.UseConstrainedVBR = false;
             _encoder.ForceMode = OpusMode.MODE_CELT_ONLY;
             _encoder.Bandwidth = OpusBandwidth.OPUS_BANDWIDTH_FULLBAND;
-            _encoder.Complexity = 5;
+            _encoder.Complexity = 0; // Deterministic low-latency CELT CBR matching Sony/DS5Dongle/SDL3
         }
         catch (Exception ex)
         {
@@ -137,7 +142,7 @@ public sealed class HapticsAudioPipeline
 
     public bool IsSpeakerActive =>
         _encoder != null &&
-        Environment.TickCount64 - Interlocked.Read(ref _lastSpeakerTicks) < 1500;
+        Environment.TickCount64 - Interlocked.Read(ref _lastSpeakerTicks) < 2000;
 
     public void SetLegacyRumble(byte heavy, byte light)
     {
@@ -242,6 +247,7 @@ public sealed class HapticsAudioPipeline
             _hapRead = _hapWrite;
             _spkCount = 0;
             _spkRead = _spkWrite;
+            _spkPrimed = false;
             _hasPrevSpk = false;
         }
         _spkPeakL = 0f;
@@ -249,6 +255,8 @@ public sealed class HapticsAudioPipeline
         _hapPeakL = 0f;
         _hapPeakR = 0f;
         Interlocked.Exchange(ref _lastSpeakerTicks, 0);
+        Interlocked.Exchange(ref _lastSpkLeftSignalTicks, 0);
+        Interlocked.Exchange(ref _lastSpkRightSignalTicks, 0);
         Interlocked.Exchange(ref _lastAudioTicks, 0);
         Interlocked.Exchange(ref _lastNativeAudioTicks, 0);
     }
@@ -306,6 +314,7 @@ public sealed class HapticsAudioPipeline
                 _hapRead = _hapWrite;
                 _spkCount = 0;
                 _spkRead = _spkWrite;
+                _spkPrimed = false;
                 _hasPrevSpk = false;
             }
             _spkPeakL *= 0.5f;
@@ -335,8 +344,8 @@ public sealed class HapticsAudioPipeline
                 PushSample(_hapRing, ref _hapWrite, ref _hapRead, ref _hapCount, hapL, hapR);
             }
 
-            // Cap backlog to ~80 ms (~3.75 two-block packets) so OS jitter never drops impacts while staying snappy.
-            const int maxBacklog = 3840;
+            // Cap backlog to ~85 ms (~4 two-block packets) so OS jitter never drops audio while staying snappy.
+            const int maxBacklog = 4096;
             while (_hapCount > maxBacklog)
             {
                 _hapRead = (_hapRead + 1) % RingCapacityFrames;
@@ -363,6 +372,10 @@ public sealed class HapticsAudioPipeline
         }
         if (anySpk)
             Interlocked.Exchange(ref _lastSpeakerTicks, now);
+        if (maxSpkL >= 24)
+            Interlocked.Exchange(ref _lastSpkLeftSignalTicks, now);
+        if (maxSpkR >= 24)
+            Interlocked.Exchange(ref _lastSpkRightSignalTicks, now);
     }
 
     /// <summary>
@@ -451,18 +464,44 @@ public sealed class HapticsAudioPipeline
 
         int hapGot = 0;
         int spkGot = 0;
+        bool speakerWanted = IsSpeakerActive && _encoder != null;
+        bool spkReadyForEncode = false;
+        bool spkWasTailFlush = false;
+        float nextSpkL0 = 0f, nextSpkR0 = 0f, nextSpkL1 = 0f, nextSpkR1 = 0f;
+        bool hasLookahead = false;
 
         lock (_lock)
         {
+            long sincePushMs = now - Interlocked.Read(ref _lastPushTicks);
             // When streaming real USB audio (and not generating synth/test pulses), wait until a full
-            // 1024-frame (21.33 ms) block has buffered instead of draining half a block and padding silence!
-            // If the game sent a short burst (e.g. a single 10ms tap URB) and paused > 16 ms, flush immediately.
+            // 1024-frame (21.33 ms) block has buffered — and when speaker audio starts from idle, prime
+            // to 1536 frames (32 ms = 10.67 ms jitter cushion) so 10 ms USB URBs NEVER run the speaker dry!
+            // Only tail-flush when the game truly stopped pushing URBs (>= 45 ms for speaker, >= 28 ms haptics-only).
             if (active && !needSynth && !testActive)
             {
-                bool tailFlush = (now - Interlocked.Read(ref _lastPushTicks)) >= 16;
-                if (_hapCount < FramesPerTwoBlock && _spkCount < FramesPerTwoBlock)
+                bool spkTailFlush = sincePushMs >= 45;
+                bool hapTailFlush = sincePushMs >= (speakerWanted ? 45 : 28);
+
+                if (speakerWanted)
                 {
-                    if (!tailFlush || (_hapCount == 0 && _spkCount == 0))
+                    if (!_spkPrimed)
+                    {
+                        if (_spkCount < SpeakerPrimeFrames && !spkTailFlush)
+                            return false;
+                        if (_spkCount > 0)
+                            _spkPrimed = true;
+                    }
+                    else if (_spkCount < FramesPerTwoBlock && !spkTailFlush)
+                    {
+                        // Never pad half a speaker block with hard zeros mid-stream! Wait briefly for the next URB.
+                        if (_hapCount < FramesPerTwoBlock)
+                            return false;
+                    }
+                }
+                else
+                {
+                    _spkPrimed = false;
+                    if (_hapCount < FramesPerTwoBlock && (!hapTailFlush || _hapCount == 0))
                         return false;
                 }
             }
@@ -476,14 +515,63 @@ public sealed class HapticsAudioPipeline
                 _hapCount--;
                 hapGot++;
             }
-            while (spkGot < FramesPerTwoBlock && _spkCount > 0)
+
+            if (speakerWanted)
             {
-                int idx = _spkRead * 2;
-                spkBlock[spkGot * 2] = _spkRing[idx];
-                spkBlock[spkGot * 2 + 1] = _spkRing[idx + 1];
-                _spkRead = (_spkRead + 1) % RingCapacityFrames;
-                _spkCount--;
-                spkGot++;
+                bool spkTailFlush = sincePushMs >= 45;
+                if (_spkCount >= FramesPerTwoBlock)
+                {
+                    while (spkGot < FramesPerTwoBlock && _spkCount > 0)
+                    {
+                        int idx = _spkRead * 2;
+                        spkBlock[spkGot * 2] = _spkRing[idx];
+                        spkBlock[spkGot * 2 + 1] = _spkRing[idx + 1];
+                        _spkRead = (_spkRead + 1) % RingCapacityFrames;
+                        _spkCount--;
+                        spkGot++;
+                    }
+                    spkReadyForEncode = true;
+                    // Peek 2 lookahead frames from _spkRing so Catmull-Rom interpolation across the
+                    // 1024->960 block boundary is 100% mathematically continuous with ZERO edge clamping!
+                    if (_spkCount >= 1)
+                    {
+                        int la0 = _spkRead * 2;
+                        nextSpkL0 = _spkRing[la0] * (1f / 32768f);
+                        nextSpkR0 = _spkRing[la0 + 1] * (1f / 32768f);
+                        int la1 = ((_spkRead + (_spkCount >= 2 ? 1 : 0)) % RingCapacityFrames) * 2;
+                        nextSpkL1 = _spkRing[la1] * (1f / 32768f);
+                        nextSpkR1 = _spkRing[la1 + 1] * (1f / 32768f);
+                        hasLookahead = true;
+                    }
+                }
+                else if (spkTailFlush && _spkCount > 0)
+                {
+                    while (spkGot < FramesPerTwoBlock && _spkCount > 0)
+                    {
+                        int idx = _spkRead * 2;
+                        spkBlock[spkGot * 2] = _spkRing[idx];
+                        spkBlock[spkGot * 2 + 1] = _spkRing[idx + 1];
+                        _spkRead = (_spkRead + 1) % RingCapacityFrames;
+                        _spkCount--;
+                        spkGot++;
+                    }
+                    spkReadyForEncode = true;
+                    spkWasTailFlush = true;
+                    _spkPrimed = false;
+                }
+                else
+                {
+                    // Brief speaker starvation while haptics is still streaming: re-prime cleanly instead of emitting zeros!
+                    _spkPrimed = false;
+                }
+            }
+            else
+            {
+                // Keep _spkRing drained in sync while speaker is idle so stale silence never builds up
+                int drop = Math.Min(_spkCount, FramesPerTwoBlock);
+                _spkRead = (_spkRead + drop) % RingCapacityFrames;
+                _spkCount -= drop;
+                _spkPrimed = false;
             }
         }
 
@@ -554,45 +642,62 @@ public sealed class HapticsAudioPipeline
             haptics128[i * 2 + 1] = FloatToSByte(fR);
         }
 
-        // Encode speaker PCM into two exact 200-byte CELT Fullband CBR Opus frames (480 stereo samples each).
+        // Encode speaker PCM into two exact 200-byte CELT Fullband CBR Opus frames (480 stereo float samples each).
         // DualSense Bluetooth 0x39 packets carry 1024 USB 48kHz input frames (21.333 ms) paired with 960 Opus
-        // samples (2 x 480) played across that exact 21.333 ms slot! Resampling 1024 -> 960 with continuous
-        // Catmull-Rom cubic interpolation locks speaker audio 1:1 to the hardware clock with ZERO buffer
-        // overflow, ZERO 47 Hz sample chopping, and natural pitch.
-        if (IsSpeakerActive && _encoder != null)
+        // samples (2 x 480) played at 45 kHz across that exact 21.333 ms slot! Continuous lookahead Catmull-Rom
+        // cubic interpolation in float32 locks speaker audio 1:1 to the hardware clock with ZERO edge clicks.
+        if (spkReadyForEncode && _encoder != null)
         {
-            // On USB 4ch DualSense, mono controller-speaker calls often arrive only on Ch 1 (Right) with Ch 0 silent.
-            // Mirror a single active channel onto both L & R for the internal mono speaker (0xD3) while preserving
-            // full stereo whenever both channels carry signal or 3.5mm headphones (0xD6) are plugged in.
-            if (!headphonesPlugged)
+            // Smooth 32-sample linear fade-out on genuine end-of-stream tail flush so the speaker never clicks!
+            if (spkWasTailFlush && spkGot > 0 && spkGot < FramesPerTwoBlock)
             {
-                int absMaxL = 0, absMaxR = 0;
-                for (int i = 0; i < FramesPerTwoBlock; i++)
+                int fadeLen = Math.Min(32, spkGot);
+                int start = spkGot - fadeLen;
+                for (int i = 0; i < fadeLen; i++)
                 {
-                    int aL = Math.Abs((int)spkBlock[i * 2]);
-                    int aR = Math.Abs((int)spkBlock[i * 2 + 1]);
-                    if (aL > absMaxL) absMaxL = aL;
-                    if (aR > absMaxR) absMaxR = aR;
+                    float g = 1.0f - (float)(i + 1) / (fadeLen + 1);
+                    int idx = (start + i) * 2;
+                    spkBlock[idx] = (short)MathF.Round(spkBlock[idx] * g);
+                    spkBlock[idx + 1] = (short)MathF.Round(spkBlock[idx + 1] * g);
                 }
-                if (absMaxL < 32 && absMaxR >= 32)
-                {
-                    for (int i = 0; i < FramesPerTwoBlock; i++)
-                        spkBlock[i * 2] = spkBlock[i * 2 + 1];
-                }
-                else if (absMaxR < 32 && absMaxL >= 32)
-                {
-                    for (int i = 0; i < FramesPerTwoBlock; i++)
-                        spkBlock[i * 2 + 1] = spkBlock[i * 2];
-                }
+            }
+
+            // Convert to float32 [-1, 1] and apply hysteresis-stable mono mirroring ONLY when a game sends
+            // exclusively single-channel mono speaker audio (e.g. Ch 1 only) for > 600 ms on the internal speaker.
+            Span<float> spkFloat = stackalloc float[FramesPerTwoBlock * 2];
+            bool leftRecentlyActive = (now - Interlocked.Read(ref _lastSpkLeftSignalTicks)) < 600;
+            bool rightRecentlyActive = (now - Interlocked.Read(ref _lastSpkRightSignalTicks)) < 600;
+            bool mirrorRtoL = !headphonesPlugged && !leftRecentlyActive && rightRecentlyActive;
+            bool mirrorLtoR = !headphonesPlugged && !rightRecentlyActive && leftRecentlyActive;
+
+            const float inv32768 = 1f / 32768f;
+            for (int i = 0; i < FramesPerTwoBlock; i++)
+            {
+                float l = spkBlock[i * 2] * inv32768;
+                float r = spkBlock[i * 2 + 1] * inv32768;
+                if (mirrorRtoL) l = r;
+                else if (mirrorLtoR) r = l;
+                spkFloat[i * 2] = l;
+                spkFloat[i * 2 + 1] = r;
+            }
+            if (hasLookahead)
+            {
+                if (mirrorRtoL) { nextSpkL0 = nextSpkR0; nextSpkL1 = nextSpkR1; }
+                else if (mirrorLtoR) { nextSpkR0 = nextSpkL0; nextSpkR1 = nextSpkL1; }
+            }
+            else
+            {
+                nextSpkL0 = nextSpkL1 = spkFloat[(FramesPerTwoBlock - 1) * 2];
+                nextSpkR0 = nextSpkR1 = spkFloat[(FramesPerTwoBlock - 1) * 2 + 1];
             }
 
             const int outFrames = OpusChunkFrames * 2; // 960
             const double ratio = (double)FramesPerTwoBlock / outFrames; // 1024 / 960 = 16 / 15
 
-            short pL0 = _hasPrevSpk ? _prevSpkL0 : spkBlock[0];
-            short pL1 = _hasPrevSpk ? _prevSpkL1 : spkBlock[0];
-            short pR0 = _hasPrevSpk ? _prevSpkR0 : spkBlock[1];
-            short pR1 = _hasPrevSpk ? _prevSpkR1 : spkBlock[1];
+            float pL0 = _hasPrevSpk ? _prevSpkL0 : spkFloat[0];
+            float pL1 = _hasPrevSpk ? _prevSpkL1 : spkFloat[0];
+            float pR0 = _hasPrevSpk ? _prevSpkR0 : spkFloat[1];
+            float pR1 = _hasPrevSpk ? _prevSpkR1 : spkFloat[1];
 
             for (int o = 0; o < outFrames; o++)
             {
@@ -600,31 +705,31 @@ public sealed class HapticsAudioPipeline
                 int idx = (int)srcPos;
                 float t = (float)(srcPos - idx);
 
-                short l0 = GetSpkSample(spkBlock, idx - 1, 0, pL0, pL1);
-                short l1 = GetSpkSample(spkBlock, idx,     0, pL0, pL1);
-                short l2 = GetSpkSample(spkBlock, idx + 1, 0, pL0, pL1);
-                short l3 = GetSpkSample(spkBlock, idx + 2, 0, pL0, pL1);
+                float l0 = GetSpkSample(spkFloat, idx - 1, 0, pL0, pL1, nextSpkL0, nextSpkL1);
+                float l1 = GetSpkSample(spkFloat, idx,     0, pL0, pL1, nextSpkL0, nextSpkL1);
+                float l2 = GetSpkSample(spkFloat, idx + 1, 0, pL0, pL1, nextSpkL0, nextSpkL1);
+                float l3 = GetSpkSample(spkFloat, idx + 2, 0, pL0, pL1, nextSpkL0, nextSpkL1);
 
-                short r0 = GetSpkSample(spkBlock, idx - 1, 1, pR0, pR1);
-                short r1 = GetSpkSample(spkBlock, idx,     1, pR0, pR1);
-                short r2 = GetSpkSample(spkBlock, idx + 1, 1, pR0, pR1);
-                short r3 = GetSpkSample(spkBlock, idx + 2, 1, pR0, pR1);
+                float r0 = GetSpkSample(spkFloat, idx - 1, 1, pR0, pR1, nextSpkR0, nextSpkR1);
+                float r1 = GetSpkSample(spkFloat, idx,     1, pR0, pR1, nextSpkR0, nextSpkR1);
+                float r2 = GetSpkSample(spkFloat, idx + 1, 1, pR0, pR1, nextSpkR0, nextSpkR1);
+                float r3 = GetSpkSample(spkFloat, idx + 2, 1, pR0, pR1, nextSpkR0, nextSpkR1);
 
-                _opusResampled[o * 2] = CatmullRomSample(l0, l1, l2, l3, t);
-                _opusResampled[o * 2 + 1] = CatmullRomSample(r0, r1, r2, r3, t);
+                _opusResampled[o * 2] = CatmullRomFloat(l0, l1, l2, l3, t);
+                _opusResampled[o * 2 + 1] = CatmullRomFloat(r0, r1, r2, r3, t);
             }
 
-            _prevSpkL0 = spkBlock[(FramesPerTwoBlock - 2) * 2];
-            _prevSpkR0 = spkBlock[(FramesPerTwoBlock - 2) * 2 + 1];
-            _prevSpkL1 = spkBlock[(FramesPerTwoBlock - 1) * 2];
-            _prevSpkR1 = spkBlock[(FramesPerTwoBlock - 1) * 2 + 1];
-            _hasPrevSpk = true;
+            _prevSpkL0 = spkFloat[(FramesPerTwoBlock - 2) * 2];
+            _prevSpkR0 = spkFloat[(FramesPerTwoBlock - 2) * 2 + 1];
+            _prevSpkL1 = spkFloat[(FramesPerTwoBlock - 1) * 2];
+            _prevSpkR1 = spkFloat[(FramesPerTwoBlock - 1) * 2 + 1];
+            _hasPrevSpk = !spkWasTailFlush;
 
             bool ok1 = EncodeFixed200(_encoder, _opusResampled.AsSpan(0, OpusChunkFrames * 2), opus1);
             bool ok2 = EncodeFixed200(_encoder, _opusResampled.AsSpan(OpusChunkFrames * 2, OpusChunkFrames * 2), opus2);
             hasSpeaker = ok1 && ok2;
         }
-        else
+        else if (!speakerWanted)
         {
             _hasPrevSpk = false;
         }
@@ -632,16 +737,17 @@ public sealed class HapticsAudioPipeline
         return true;
     }
 
-    private static short GetSpkSample(ReadOnlySpan<short> spkBlock, int frameIdx, int ch, short prev0, short prev1)
+    private static float GetSpkSample(ReadOnlySpan<float> spkBlock, int frameIdx, int ch, float prev0, float prev1, float next0, float next1)
     {
         if (frameIdx == -2) return prev0;
         if (frameIdx == -1) return prev1;
         if (frameIdx < 0) return spkBlock[ch];
-        if (frameIdx >= FramesPerTwoBlock) return spkBlock[(FramesPerTwoBlock - 1) * 2 + ch];
+        if (frameIdx == FramesPerTwoBlock) return next0;
+        if (frameIdx >= FramesPerTwoBlock + 1) return next1;
         return spkBlock[frameIdx * 2 + ch];
     }
 
-    private static short CatmullRomSample(short y0, short y1, short y2, short y3, float t)
+    private static float CatmullRomFloat(float y0, float y1, float y2, float y3, float t)
     {
         float t2 = t * t;
         float t3 = t2 * t;
@@ -650,18 +756,17 @@ public sealed class HapticsAudioPipeline
             (-y0 + y2) * t +
             (2f * y0 - 5f * y1 + 4f * y2 - y3) * t2 +
             (-y0 + 3f * y1 - 3f * y2 + y3) * t3);
-        int q = (int)MathF.Round(v);
-        return (short)Math.Clamp(q, short.MinValue, short.MaxValue);
+        return float.IsFinite(v) ? Math.Clamp(v, -1f, 1f) : 0f;
     }
 
-    private static bool EncodeFixed200(IOpusEncoder encoder, ReadOnlySpan<short> pcm480Stereo, Span<byte> outBuf)
+    private static bool EncodeFixed200(IOpusEncoder encoder, ReadOnlySpan<float> pcm480Stereo, Span<byte> outBuf)
     {
         try
         {
             outBuf[..OpusPacketBytes].Clear();
-            // Concentus API encodes 480 stereo frames (960 shorts) directly into outBuf.
+            // Concentus API encodes 480 stereo float frames (960 floats) directly into an exact 200-byte CBR Opus frame.
             int written = encoder.Encode(pcm480Stereo, OpusChunkFrames, outBuf, OpusPacketBytes);
-            return written > 0 && written <= OpusPacketBytes;
+            return written == OpusPacketBytes;
         }
         catch
         {

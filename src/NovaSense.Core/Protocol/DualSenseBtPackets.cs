@@ -197,17 +197,19 @@ public static class DualSenseBtPackets
             }
             else
             {
-                // Route audio to internal DualSense speaker (0x38 / 0x30) with Auto (game) or Manual (1..7) gain!
+                // Route audio to internal DualSense speaker (0x38 = speaker path + noise-cancel flag matching USB/DS5Dongle)
+                // with Auto (honor game's speaker volume & preamp, falling back to Sony's clean +6 dB stock gain 0x02)
+                // or Manual (1..7) gain!
                 pkt[3 + 0] |= 0xA0; // valid_flag0: SPEAKER_VOLUME (0x20) | AUDIO_CONTROL (0x80)
                 pkt[3 + 7] = (byte)((pkt[3 + 7] & ~0x38) | 0x38); // internal speaker path
                 if (speakerGainAuto)
                 {
                     pkt[3 + 5] = gameSpeakerVolume ?? (byte)0x64;
-                    if (gameAudioControl2.HasValue)
-                    {
-                        pkt[3 + 1] |= 0x80; // AUDIO_CONTROL2_ENABLE
-                        pkt[3 + 37] = (byte)(gameAudioControl2.Value & ~0x08);
-                    }
+                    pkt[3 + 1] |= 0x80; // AUDIO_CONTROL2_ENABLE
+                    byte autoPreGain = gameAudioControl2.HasValue
+                        ? (byte)(gameAudioControl2.Value & ~0x08)
+                        : (byte)0x02; // Clean +6 dB Sony stock default when game omits AUDIO_CONTROL2
+                    pkt[3 + 37] = autoPreGain;
                 }
                 else
                 {
@@ -311,7 +313,7 @@ public static class DualSenseBtPackets
         ref byte sequence,
         ref byte blockCounter,
         ReadOnlySpan<sbyte> haptics128,
-        byte audioGain = 0x80,
+        byte audioBufferLength = 48,
         bool micCaptureActive = false)
     {
         var pkt = new byte[BtCompactHaptics33Length];
@@ -321,10 +323,11 @@ public static class DualSenseBtPackets
         pkt[3] = 0x06;
         // Bit 0 (0x01) of DualSense 0x91 section mask controls Bluetooth microphone capture uplink (0x7F=ON, 0x7E=OFF)!
         pkt[4] = micCaptureActive ? (byte)0x7F : (byte)0x7E;
-        pkt[5] = audioGain;
-        pkt[6] = audioGain;
-        pkt[7] = audioGain;
-        pkt[8] = audioGain;
+        byte bufLen = Math.Clamp(audioBufferLength, (byte)16, (byte)127);
+        pkt[5] = bufLen;
+        pkt[6] = bufLen;
+        pkt[7] = bufLen;
+        pkt[8] = bufLen;
 
         blockCounter = unchecked((byte)(blockCounter + 2));
         pkt[9] = blockCounter;
@@ -342,6 +345,8 @@ public static class DualSenseBtPackets
 
     /// <summary>
     /// Builds a 547-byte Bluetooth 0x39 dual-block haptics + optional Opus speaker packet.
+    /// Uses protocol-verified AudioBufferLength = 48 (0x30, valid range 16..127) in pkt[5..8]
+    /// so the controller's internal Opus & haptics jitter buffer stays locked without static or underruns.
     /// </summary>
     public static byte[] BuildBt39AudioReport(
         ref byte sequence,
@@ -351,7 +356,7 @@ public static class DualSenseBtPackets
         ReadOnlySpan<byte> opusFrame2,
         bool speakerActive,
         bool headphonesPlugged,
-        byte audioGain = 0x80,
+        byte audioBufferLength = 48,
         bool micCaptureActive = false)
     {
         var pkt = new byte[BtAudio39Length];
@@ -362,10 +367,11 @@ public static class DualSenseBtPackets
         // Bit 0 (0x01) of DualSense 0x91 section mask controls Bluetooth microphone capture uplink (0x7F=ON, 0x7E=OFF).
         // Speaker and haptics both work cleanly with 0x7E; asserting 0x7F activates 100 Hz BT 0x31 Opus mic frames!
         pkt[4] = micCaptureActive ? (byte)0x7F : (byte)0x7E;
-        pkt[5] = audioGain;
-        pkt[6] = audioGain;
-        pkt[7] = audioGain;
-        pkt[8] = audioGain;
+        byte bufLen = Math.Clamp(audioBufferLength, (byte)16, (byte)127);
+        pkt[5] = bufLen;
+        pkt[6] = bufLen;
+        pkt[7] = bufLen;
+        pkt[8] = bufLen;
 
         blockCounter = unchecked((byte)(blockCounter + 2));
         pkt[9] = blockCounter;

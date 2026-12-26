@@ -251,7 +251,7 @@ public sealed class NovaSettings
     public bool EnableAudioHaptics { get; set; } = true;
     public double HapticsGain { get; set; } = 1.00; // 0.50..2.50 (50%..250% wireless HD haptics intensity)
     public bool SpeakerGainAuto { get; set; } = true; // Honor game speaker volume & preamp gain (as over USB)
-    public int SpeakerManualGain { get; set; } = 4;   // 1..7 manual speaker preamp gain when SpeakerGainAuto is OFF
+    public int SpeakerManualGain { get; set; } = 2;   // 1..7 manual speaker preamp gain when SpeakerGainAuto is OFF (2 = clean +6 dB stock)
     public bool HeadphonesOnlyAudio { get; set; } = false; // Mute controller speaker; route audio only to 3.5mm headset jack
     public bool AudioToHapticsEnabled { get; set; } = false; // WASAPI loopback bass/impact -> HD haptics fallback
     public double AudioToHapticsGain { get; set; } = 1.00; // 0.30..2.50
