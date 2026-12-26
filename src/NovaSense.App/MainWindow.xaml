@@ -518,8 +518,8 @@
                                         <TextBlock x:Name="StickOffsetSummaryText" Text="Center offsets: L (0, 0) • R (0, 0)" FontSize="11.5" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button x:Name="CalibrateSticksBtn" Style="{StaticResource PrimaryButton}" Content="Calibrate Centers (0.5s)" Click="OnCalibrateSticksClick" Padding="11,5" Margin="0,0,6,0" ToolTip="Leave both analog sticks untouched and click to zero resting stick drift." />
-                                        <Button x:Name="ResetSticksBtn" Content="Reset" Click="OnResetSticksClick" Padding="10,5" ToolTip="Reset stick center calibration offsets back to 0." />
+                                        <Button x:Name="CalibrateSticksBtn" Style="{StaticResource PrimaryButton}" Content="Calibration Studio…" Click="OnOpenStickCalibrationStudioClick" Padding="12,5" Margin="0,0,6,0" ToolTip="Open Guided 5-Point Center Calibration, 360° Range Calibration, Circularity Error Tester &amp; Fine-Tuning." />
+                                        <Button x:Name="ResetSticksBtn" Content="Reset" Click="OnResetSticksClick" Padding="10,5" ToolTip="Reset stick center, range &amp; circularity calibration back to factory defaults." />
                                     </StackPanel>
                                 </Grid>
                                 <Grid>
@@ -897,8 +897,8 @@
                                         <TextBlock Text="Hollow dot = raw stick • Solid dot = calibrated &amp; shaped output • Dashed circle = deadzone." FontSize="11.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button x:Name="DiagCalibrateSticksBtn" Style="{StaticResource PrimaryButton}" Content="Calibrate Sticks" Click="OnCalibrateSticksClick" Padding="10,5" Margin="0,0,6,0" ToolTip="Leave both sticks untouched for 0.5s to zero resting stick drift." />
-                                        <Button x:Name="DiagResetSticksBtn" Content="Reset" Click="OnResetSticksClick" Padding="9,5" Margin="0,0,6,0" ToolTip="Reset stick center offsets to 0." />
+                                        <Button x:Name="DiagCalibrateSticksBtn" Style="{StaticResource PrimaryButton}" Content="Calibration Studio…" Click="OnOpenStickCalibrationStudioClick" Padding="11,5" Margin="0,0,6,0" ToolTip="Open Guided 5-Point Center Calibration, 360° Range Calibration, Circularity Tester &amp; Fine-Tuning." />
+                                        <Button x:Name="DiagResetSticksBtn" Content="Reset" Click="OnResetSticksClick" Padding="9,5" Margin="0,0,6,0" ToolTip="Reset stick calibration to factory defaults." />
                                         <Button x:Name="DiagCalibrateGyroBtn" Content="Calibrate Gyro" Click="OnCalibrateGyroClick" Padding="10,5" ToolTip="Set controller flat on desk for 1s to zero resting gyro drift." />
                                     </StackPanel>
                                 </Grid>

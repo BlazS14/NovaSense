@@ -696,4 +696,44 @@ public sealed class ProtocolTests
         Assert.Equal(128, usb[3]);
         Assert.Equal(128, usb[4]);
     }
+
+    [Fact]
+    public void StickRangeAndCircularityCalibration_NormalizesAsymmetricEdgesAndClampsDiagonal()
+    {
+        var cal = new StickCalibration
+        {
+            CenterX = 134.0,
+            CenterY = 124.0,
+            MinX = 10.0,
+            MaxX = 248.0,
+            MinY = 8.0,
+            MaxY = 246.0,
+            OuterScaleX = 1.0,
+            OuterScaleY = 1.0,
+            CircularityClamp = true
+        };
+
+        // 1. Resting center (134, 124) -> exact (0.0, 0.0) -> byte (128, 128)
+        var (cx, cy) = DualSenseInputState.CalibrateAndShapeStick(134, 124, cal, 0, 0, 0.0, 0.0, StickResponseCurve.Linear);
+        Assert.Equal(128, cx);
+        Assert.Equal(128, cy);
+
+        // 2. Asymmetric outer edges (10 = full left, 248 = full right) -> BOTH reach exact 0 and 255!
+        var (leftX, _) = DualSenseInputState.CalibrateAndShapeStick(10, 124, cal, 0, 0, 0.0, 0.0, StickResponseCurve.Linear);
+        var (rightX, _) = DualSenseInputState.CalibrateAndShapeStick(248, 124, cal, 0, 0, 0.0, 0.0, StickResponseCurve.Linear);
+        Assert.Equal(0, leftX);
+        Assert.Equal(255, rightX);
+
+        // 3. Full diagonal corner (248, 246) with CircularityClamp=true -> clamped cleanly onto unit circle (r == 1.0)!
+        var (dx, dy) = DualSenseInputState.CalibrateStickNormalized(248, 246, cal);
+        double r = Math.Sqrt(dx * dx + dy * dy);
+        Assert.InRange(r, 0.999, 1.001);
+        Assert.InRange(dx, 0.70, 0.72);
+        Assert.InRange(dy, 0.70, 0.72);
+
+        // 4. Fine-tune center trim shifts neutral cleanly
+        cal.FineCenterX = 2.0; // effective center = 136.0
+        var (tx, _) = DualSenseInputState.CalibrateStickNormalized(136, 124, cal);
+        Assert.InRange(tx, -0.001, 0.001);
+    }
 }

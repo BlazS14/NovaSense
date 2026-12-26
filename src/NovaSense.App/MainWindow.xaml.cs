@@ -395,12 +395,21 @@ public partial class MainWindow : Window
         }
         if (CalibrateSticksBtn != null)
         {
-            CalibrateSticksBtn.IsEnabled = snap.IsConnected && !snap.IsStickCalibrating;
-            DiagCalibrateSticksBtn.IsEnabled = snap.IsConnected && !snap.IsStickCalibrating;
             var s = _bridge.Settings;
-            StickOffsetSummaryText.Text = snap.IsStickCalibrating
-                ? "Calibrating stick centers… leave both sticks untouched (0.5s)"
-                : $"Center offsets: L ({s.LeftStickCenterOffsetX:+#;-#;0}, {s.LeftStickCenterOffsetY:+#;-#;0}) • R ({s.RightStickCenterOffsetX:+#;-#;0}, {s.RightStickCenterOffsetY:+#;-#;0})";
+            var lc = s.LeftStickCalibration;
+            var rc = s.RightStickCalibration;
+            if (snap.IsStickCalibrating)
+            {
+                StickOffsetSummaryText.Text = "Calibrating stick centers… leave both sticks untouched (0.5s)";
+            }
+            else if (lc.IsDefault && rc.IsDefault)
+            {
+                StickOffsetSummaryText.Text = "Calibration: Factory defaults • Open Calibration Studio for 5-point center, 360° range & circularity test.";
+            }
+            else
+            {
+                StickOffsetSummaryText.Text = $"L: Center ({lc.CenterX + lc.FineCenterX:0.0},{lc.CenterY + lc.FineCenterY:0.0}) [{lc.MinX:0}..{lc.MaxX:0}]  •  R: Center ({rc.CenterX + rc.FineCenterX:0.0},{rc.CenterY + rc.FineCenterY:0.0}) [{rc.MinX:0}..{rc.MaxX:0}]";
+            }
         }
 
         // Lightbar & 5 Physical Player LED Preview (mirrors hardware breathing dimmer when charging!)
@@ -556,11 +565,11 @@ public partial class MainWindow : Window
     {
         var s = _bridge.Settings;
 
-        // Left stick: hollow raw dot + solid shaped dot (after Center Calibration, Deadzone, Anti-Deadzone & Curve!)
-        byte calLx = (byte)Math.Clamp(input.LeftStickX - s.LeftStickCenterOffsetX, 0, 255);
-        byte calLy = (byte)Math.Clamp(input.LeftStickY - s.LeftStickCenterOffsetY, 0, 255);
-        var (shapedLx, shapedLy) = NovaSense.Core.Protocol.DualSenseInputState.ShapeStick(
-            calLx, calLy, s.LeftStickDeadzone, s.LeftStickAntiDeadzone, s.LeftStickCurve);
+        // Left stick: hollow raw dot + solid shaped dot (after Center/Range Calibration, Deadzone, Anti-Deadzone & Curve!)
+        var (shapedLx, shapedLy) = NovaSense.Core.Protocol.DualSenseInputState.CalibrateAndShapeStick(
+            input.LeftStickX, input.LeftStickY,
+            s.LeftStickCalibration, s.LeftStickCenterOffsetX, s.LeftStickCenterOffsetY,
+            s.LeftStickDeadzone, s.LeftStickAntiDeadzone, s.LeftStickCurve);
         Canvas.SetLeft(LeftRawDot, (input.LeftStickX / 255.0) * 104.0);
         Canvas.SetTop(LeftRawDot, (input.LeftStickY / 255.0) * 104.0);
         Canvas.SetLeft(LeftStickDot, (shapedLx / 255.0) * 102.0);
@@ -573,11 +582,11 @@ public partial class MainWindow : Window
         Canvas.SetLeft(LeftDzRing, (116 - lDzPx) / 2.0);
         Canvas.SetTop(LeftDzRing, (116 - lDzPx) / 2.0);
 
-        // Right stick: hollow raw dot + solid shaped dot (includes Center Calibration + live RightStick gyro offset!)
-        byte calRx = (byte)Math.Clamp(input.RightStickX - s.RightStickCenterOffsetX, 0, 255);
-        byte calRy = (byte)Math.Clamp(input.RightStickY - s.RightStickCenterOffsetY, 0, 255);
-        var (shapedRx, shapedRy) = NovaSense.Core.Protocol.DualSenseInputState.ShapeStick(
-            calRx, calRy, s.RightStickDeadzone, s.RightStickAntiDeadzone, s.RightStickCurve);
+        // Right stick: hollow raw dot + solid shaped dot (includes Center/Range Calibration + live RightStick gyro offset!)
+        var (shapedRx, shapedRy) = NovaSense.Core.Protocol.DualSenseInputState.CalibrateAndShapeStick(
+            input.RightStickX, input.RightStickY,
+            s.RightStickCalibration, s.RightStickCenterOffsetX, s.RightStickCenterOffsetY,
+            s.RightStickDeadzone, s.RightStickAntiDeadzone, s.RightStickCurve);
         if (gyroStickX != 0.0 || gyroStickY != 0.0)
         {
             double rx = (shapedRx - 128.0) / 127.5 + gyroStickX;
@@ -1133,12 +1142,15 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnCalibrateSticksClick(object sender, RoutedEventArgs e)
+    private void OnOpenStickCalibrationStudioClick(object sender, RoutedEventArgs e)
     {
-        if (!_bridge.CalibrateStickCenters())
+        var studio = new StickCalibrationWindow(_bridge)
         {
-            StickOffsetSummaryText.Text = "Connect a DualSense controller first.";
-        }
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        studio.ShowDialog();
+        ApplyStatus(_bridge.CurrentStatus);
     }
 
     private void OnResetSticksClick(object sender, RoutedEventArgs e)

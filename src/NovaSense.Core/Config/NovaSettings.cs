@@ -132,6 +132,63 @@ public enum MultiPadAudioPolicy
     ClassicRumbleOnly
 }
 
+public sealed class StickCalibration
+{
+    public double CenterX { get; set; } = 128.0;       // Measured true neutral center (96..160)
+    public double CenterY { get; set; } = 128.0;
+    public double MinX { get; set; } = 0.0;            // Measured full-left raw boundary (0..64)
+    public double MaxX { get; set; } = 255.0;          // Measured full-right raw boundary (191..255)
+    public double MinY { get; set; } = 0.0;            // Measured full-up raw boundary (0..64)
+    public double MaxY { get; set; } = 255.0;          // Measured full-down raw boundary (191..255)
+    public double FineCenterX { get; set; } = 0.0;     // Manual fine-tune center trim (-15..+15)
+    public double FineCenterY { get; set; } = 0.0;
+    public double OuterScaleX { get; set; } = 1.0;     // Manual horizontal range/circularity scale (0.80..1.30)
+    public double OuterScaleY { get; set; } = 1.0;     // Manual vertical range/circularity scale (0.80..1.30)
+    public bool CircularityClamp { get; set; } = false;// Smoothly clamp diagonal overshoot onto true unit circle
+
+    public bool IsDefault =>
+        Math.Abs(CenterX - 128.0) < 0.01 &&
+        Math.Abs(CenterY - 128.0) < 0.01 &&
+        Math.Abs(MinX) < 0.01 &&
+        Math.Abs(MaxX - 255.0) < 0.01 &&
+        Math.Abs(MinY) < 0.01 &&
+        Math.Abs(MaxY - 255.0) < 0.01 &&
+        Math.Abs(FineCenterX) < 0.01 &&
+        Math.Abs(FineCenterY) < 0.01 &&
+        Math.Abs(OuterScaleX - 1.0) < 0.001 &&
+        Math.Abs(OuterScaleY - 1.0) < 0.001 &&
+        !CircularityClamp;
+
+    public void Reset()
+    {
+        CenterX = 128.0;
+        CenterY = 128.0;
+        MinX = 0.0;
+        MaxX = 255.0;
+        MinY = 0.0;
+        MaxY = 255.0;
+        FineCenterX = 0.0;
+        FineCenterY = 0.0;
+        OuterScaleX = 1.0;
+        OuterScaleY = 1.0;
+        CircularityClamp = false;
+    }
+
+    public void Clamp()
+    {
+        CenterX = Math.Clamp(CenterX, 96.0, 160.0);
+        CenterY = Math.Clamp(CenterY, 96.0, 160.0);
+        MinX = Math.Clamp(MinX, 0.0, 64.0);
+        MaxX = Math.Clamp(MaxX, 191.0, 255.0);
+        MinY = Math.Clamp(MinY, 0.0, 64.0);
+        MaxY = Math.Clamp(MaxY, 191.0, 255.0);
+        FineCenterX = Math.Clamp(FineCenterX, -15.0, 15.0);
+        FineCenterY = Math.Clamp(FineCenterY, -15.0, 15.0);
+        OuterScaleX = Math.Clamp(OuterScaleX, 0.80, 1.30);
+        OuterScaleY = Math.Clamp(OuterScaleY, 0.80, 1.30);
+    }
+}
+
 public sealed class AppProfile
 {
     public string Name { get; set; } = "New Profile";
@@ -218,10 +275,12 @@ public sealed class NovaSettings
     public bool LightbarColorCalibration { get; set; } = true;
 
     // Stick Calibration & Shaping
-    public int LeftStickCenterOffsetX { get; set; } = 0;      // -32..+32 neutral drift offset
+    public int LeftStickCenterOffsetX { get; set; } = 0;      // Legacy v2.4.0 offset (auto-migrated into LeftStickCalibration)
     public int LeftStickCenterOffsetY { get; set; } = 0;
     public int RightStickCenterOffsetX { get; set; } = 0;
     public int RightStickCenterOffsetY { get; set; } = 0;
+    public StickCalibration LeftStickCalibration { get; set; } = new();
+    public StickCalibration RightStickCalibration { get; set; } = new();
     public double LeftStickDeadzone { get; set; } = 0.0;      // 0..0.35
     public double RightStickDeadzone { get; set; } = 0.0;     // 0..0.35
     public double LeftStickAntiDeadzone { get; set; } = 0.0;  // 0..0.25
@@ -353,6 +412,25 @@ public sealed class NovaSettings
         RightStickDeadzone = Math.Clamp(RightStickDeadzone, 0.0, 0.35);
         LeftStickAntiDeadzone = Math.Clamp(LeftStickAntiDeadzone, 0.0, 0.25);
         RightStickAntiDeadzone = Math.Clamp(RightStickAntiDeadzone, 0.0, 0.25);
+        LeftStickCalibration ??= new StickCalibration();
+        RightStickCalibration ??= new StickCalibration();
+        // Migrate legacy v2.4.0 integer center offsets into floating-point StickCalibration once
+        if (LeftStickCalibration.IsDefault && (LeftStickCenterOffsetX != 0 || LeftStickCenterOffsetY != 0))
+        {
+            LeftStickCalibration.CenterX = 128.0 + LeftStickCenterOffsetX;
+            LeftStickCalibration.CenterY = 128.0 + LeftStickCenterOffsetY;
+            LeftStickCenterOffsetX = 0;
+            LeftStickCenterOffsetY = 0;
+        }
+        if (RightStickCalibration.IsDefault && (RightStickCenterOffsetX != 0 || RightStickCenterOffsetY != 0))
+        {
+            RightStickCalibration.CenterX = 128.0 + RightStickCenterOffsetX;
+            RightStickCalibration.CenterY = 128.0 + RightStickCenterOffsetY;
+            RightStickCenterOffsetX = 0;
+            RightStickCenterOffsetY = 0;
+        }
+        LeftStickCalibration.Clamp();
+        RightStickCalibration.Clamp();
         CursorSensitivity = Math.Clamp(CursorSensitivity, 0.2, 4.0);
         ScrollSensitivity = Math.Clamp(ScrollSensitivity, 0.1, 2.5);
         GyroSensitivityX = Math.Clamp(GyroSensitivityX, 0.2, 5.0);

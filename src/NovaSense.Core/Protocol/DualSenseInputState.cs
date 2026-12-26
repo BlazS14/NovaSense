@@ -229,19 +229,20 @@ public sealed record DualSenseInputState
 
         if (shapingSettings != null)
         {
-            byte lx = (byte)Math.Clamp(usbOut[1] - shapingSettings.LeftStickCenterOffsetX, 0, 255);
-            byte ly = (byte)Math.Clamp(usbOut[2] - shapingSettings.LeftStickCenterOffsetY, 0, 255);
-            byte rx = (byte)Math.Clamp(usbOut[3] - shapingSettings.RightStickCenterOffsetX, 0, 255);
-            byte ry = (byte)Math.Clamp(usbOut[4] - shapingSettings.RightStickCenterOffsetY, 0, 255);
-
-            (usbOut[1], usbOut[2]) = ShapeStick(
-                lx, ly,
+            (usbOut[1], usbOut[2]) = CalibrateAndShapeStick(
+                usbOut[1], usbOut[2],
+                shapingSettings.LeftStickCalibration,
+                shapingSettings.LeftStickCenterOffsetX,
+                shapingSettings.LeftStickCenterOffsetY,
                 shapingSettings.LeftStickDeadzone,
                 shapingSettings.LeftStickAntiDeadzone,
                 shapingSettings.LeftStickCurve);
 
-            (usbOut[3], usbOut[4]) = ShapeStick(
-                rx, ry,
+            (usbOut[3], usbOut[4]) = CalibrateAndShapeStick(
+                usbOut[3], usbOut[4],
+                shapingSettings.RightStickCalibration,
+                shapingSettings.RightStickCenterOffsetX,
+                shapingSettings.RightStickCenterOffsetY,
                 shapingSettings.RightStickDeadzone,
                 shapingSettings.RightStickAntiDeadzone,
                 shapingSettings.RightStickCurve);
@@ -303,6 +304,73 @@ public sealed record DualSenseInputState
         return 64;
     }
 
+    /// <summary>
+    /// Applies high-precision floating-point stick center, asymmetric per-half-axis outer range,
+    /// fine-tune trim, horizontal/vertical scaling, and optional radial circularity clamping.
+    /// </summary>
+    public static (double X, double Y) CalibrateStickNormalized(
+        byte rawX,
+        byte rawY,
+        StickCalibration? cal,
+        int legacyOffsetX = 0,
+        int legacyOffsetY = 0)
+    {
+        if (cal == null || cal.IsDefault)
+        {
+            double lx = ((rawX - legacyOffsetX) - 128.0) / 127.5;
+            double ly = ((rawY - legacyOffsetY) - 128.0) / 127.5;
+            return (Math.Clamp(lx, -1.0, 1.0), Math.Clamp(ly, -1.0, 1.0));
+        }
+
+        double cx = cal.CenterX + cal.FineCenterX;
+        double cy = cal.CenterY + cal.FineCenterY;
+        double dx = rawX - cx;
+        double dy = rawY - cy;
+
+        double negSpanX = Math.Max(20.0, cx - cal.MinX);
+        double posSpanX = Math.Max(20.0, cal.MaxX - cx);
+        double negSpanY = Math.Max(20.0, cy - cal.MinY);
+        double posSpanY = Math.Max(20.0, cal.MaxY - cy);
+
+        double nx = (dx >= 0.0 ? dx / posSpanX : dx / negSpanX) * cal.OuterScaleX;
+        double ny = (dy >= 0.0 ? dy / posSpanY : dy / negSpanY) * cal.OuterScaleY;
+
+        if (cal.CircularityClamp)
+        {
+            double r = Math.Sqrt(nx * nx + ny * ny);
+            if (r > 1.0)
+            {
+                nx /= r;
+                ny /= r;
+            }
+        }
+        else
+        {
+            nx = Math.Clamp(nx, -1.0, 1.0);
+            ny = Math.Clamp(ny, -1.0, 1.0);
+        }
+
+        return (nx, ny);
+    }
+
+    public static (byte X, byte Y) CalibrateAndShapeStick(
+        byte rawX,
+        byte rawY,
+        StickCalibration? cal,
+        int legacyOffsetX,
+        int legacyOffsetY,
+        double deadzone,
+        double antiDeadzone,
+        StickResponseCurve curve)
+    {
+        bool noCal = (cal == null || cal.IsDefault) && legacyOffsetX == 0 && legacyOffsetY == 0;
+        if (noCal && deadzone <= 0.001 && antiDeadzone <= 0.001 && curve == StickResponseCurve.Linear)
+            return (rawX, rawY);
+
+        var (nx, ny) = CalibrateStickNormalized(rawX, rawY, cal, legacyOffsetX, legacyOffsetY);
+        return ShapeNormalizedStick(nx, ny, deadzone, antiDeadzone, curve);
+    }
+
     public static (byte X, byte Y) ShapeStick(
         byte rawX,
         byte rawY,
@@ -315,6 +383,23 @@ public sealed record DualSenseInputState
 
         double nx = (rawX - 128.0) / 127.5;
         double ny = (rawY - 128.0) / 127.5;
+        return ShapeNormalizedStick(nx, ny, deadzone, antiDeadzone, curve);
+    }
+
+    public static (byte X, byte Y) ShapeNormalizedStick(
+        double nx,
+        double ny,
+        double deadzone,
+        double antiDeadzone,
+        StickResponseCurve curve)
+    {
+        if (deadzone <= 0.001 && antiDeadzone <= 0.001 && curve == StickResponseCurve.Linear)
+        {
+            return (
+                (byte)Math.Clamp((int)Math.Round(128.0 + nx * 127.5), 0, 255),
+                (byte)Math.Clamp((int)Math.Round(128.0 + ny * 127.5), 0, 255));
+        }
+
         double mag = Math.Sqrt(nx * nx + ny * ny);
         if (mag <= deadzone || mag < 1e-6)
             return (128, 128);

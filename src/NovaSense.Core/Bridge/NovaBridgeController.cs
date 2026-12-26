@@ -172,6 +172,7 @@ public sealed class NovaBridgeController : IDisposable
     }
 
     public event Action<BridgeStatusSnapshot>? StatusChanged;
+    public event Action<int, DualSenseInputState>? RawInputSampled;
     public event Action<int>? LowBatteryAlert;
     public event Action<bool>? TouchpadMouseToggled;
     public event Action<bool>? GyroMouseToggled;
@@ -320,9 +321,17 @@ public sealed class NovaBridgeController : IDisposable
         _settings.LeftStickCenterOffsetY = 0;
         _settings.RightStickCenterOffsetX = 0;
         _settings.RightStickCenterOffsetY = 0;
+        _settings.LeftStickCalibration.Reset();
+        _settings.RightStickCalibration.Reset();
         _settings.Save();
         NotifySettingsChanged();
-        NovaLog.Info("Stick center calibration offsets reset to 0.");
+        NovaLog.Info("Stick center & range calibration reset to factory defaults.");
+    }
+
+    public void FlashSlotLightbar(byte r, byte g, byte b, int durationMs = 300, int? slotIndex = null)
+    {
+        var slot = GetSlotOrFirst(slotIndex ?? _selectedSlotIndex);
+        slot?.FlashLightbar(r, g, b, durationMs);
     }
 
     public bool PowerOffSlot(int? slotIndex = null)
@@ -927,6 +936,12 @@ public sealed class NovaBridgeController : IDisposable
         }
 
         public void MarkDirty() => _stateDirty = true;
+
+        public void FlashLightbar(byte r, byte g, byte b, int durationMs = 300)
+        {
+            _lightbar.TriggerFlash(r, g, b, durationMs);
+            _stateDirty = true;
+        }
 
         public void TriggerTestPulse()
         {
@@ -1569,6 +1584,11 @@ public sealed class NovaBridgeController : IDisposable
                         continue;
 
                     Volatile.Write(ref _latestState, parsed);
+                    var rawSub = _owner.RawInputSampled;
+                    if (rawSub != null && (SlotIndex == _owner._selectedSlotIndex || _owner.ConnectedSlotCount() == 1))
+                    {
+                        try { rawSub(SlotIndex, parsed); } catch { }
+                    }
                     if (parsed.BatteryRawStatusByte != _lastLoggedBatByte)
                     {
                         int prevStatus = _lastLoggedBatByte >= 0 ? (_lastLoggedBatByte >> 4) & 0x0F : -1;
@@ -1601,20 +1621,24 @@ public sealed class NovaBridgeController : IDisposable
                         _stickCalSamples++;
                         if (now >= _stickCalUntilTicks && _stickCalSamples >= 10)
                         {
-                            int offLx = Math.Clamp((int)Math.Round(_stickCalSumLx / (double)_stickCalSamples) - 128, -32, 32);
-                            int offLy = Math.Clamp((int)Math.Round(_stickCalSumLy / (double)_stickCalSamples) - 128, -32, 32);
-                            int offRx = Math.Clamp((int)Math.Round(_stickCalSumRx / (double)_stickCalSamples) - 128, -32, 32);
-                            int offRy = Math.Clamp((int)Math.Round(_stickCalSumRy / (double)_stickCalSamples) - 128, -32, 32);
+                            double avgLx = Math.Clamp(_stickCalSumLx / (double)_stickCalSamples, 96.0, 160.0);
+                            double avgLy = Math.Clamp(_stickCalSumLy / (double)_stickCalSamples, 96.0, 160.0);
+                            double avgRx = Math.Clamp(_stickCalSumRx / (double)_stickCalSamples, 96.0, 160.0);
+                            double avgRy = Math.Clamp(_stickCalSumRy / (double)_stickCalSamples, 96.0, 160.0);
                             _isStickCalibrating = false;
-                            _owner._settings.LeftStickCenterOffsetX = offLx;
-                            _owner._settings.LeftStickCenterOffsetY = offLy;
-                            _owner._settings.RightStickCenterOffsetX = offRx;
-                            _owner._settings.RightStickCenterOffsetY = offRy;
+                            _owner._settings.LeftStickCenterOffsetX = 0;
+                            _owner._settings.LeftStickCenterOffsetY = 0;
+                            _owner._settings.RightStickCenterOffsetX = 0;
+                            _owner._settings.RightStickCenterOffsetY = 0;
+                            _owner._settings.LeftStickCalibration.CenterX = Math.Round(avgLx, 2);
+                            _owner._settings.LeftStickCalibration.CenterY = Math.Round(avgLy, 2);
+                            _owner._settings.RightStickCalibration.CenterX = Math.Round(avgRx, 2);
+                            _owner._settings.RightStickCalibration.CenterY = Math.Round(avgRy, 2);
                             _owner._settings.Save();
                             _owner.NotifySettingsChanged();
                             _lightbar.TriggerFlash(52, 211, 153, 350);
                             _stateDirty = true;
-                            NovaLog.Info($"[P{SlotIndex + 1}] Stick center calibration complete (L: {offLx:+#;-#;0},{offLy:+#;-#;0} | R: {offRx:+#;-#;0},{offRy:+#;-#;0}).");
+                            NovaLog.Info($"[P{SlotIndex + 1}] Quick stick center calibration complete (L: {avgLx:0.0},{avgLy:0.0} | R: {avgRx:0.0},{avgRy:0.0}).");
                             _owner.NotificationRequested?.Invoke($"Player {SlotIndex + 1} stick centers calibrated!");
                         }
                     }
