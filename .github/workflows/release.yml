@@ -6,15 +6,20 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release version tag (e.g. v2.0.1)'
+        description: 'Release version tag (e.g. v2.7.0)'
         required: true
         type: string
-        default: 'v2.0.1'
+        default: 'v2.7.0'
       draft:
         description: 'Create as draft release (review before publishing)'
         required: false
         type: boolean
         default: false
+      notes:
+        description: 'Optional custom Markdown release notes (leave blank for standard notes)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -66,30 +71,37 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CUSTOM_NOTES: ${{ inputs.notes }}
         run: |
           $tag = $env:RELEASE_TAG
           $isDraft = "${{ inputs.draft }}" -eq "true"
-          $notes = @"
-          ## NovaSense $tag — Wireless DualSense Virtual-USB Hub
+          if (-not [string]::IsNullOrWhiteSpace($env:CUSTOM_NOTES)) {
+            $notes = $env:CUSTOM_NOTES
+          } else {
+            $notes = (@'
+          ## NovaSense __TAG__ — Wireless DualSense & DualSense Edge Virtual-USB Hub
 
-          Unlocks wired-only **DualSense & DualSense Edge** features (**48 kHz HD Haptics**, **Adaptive Triggers**, and **Controller Speaker**) wirelessly over Bluetooth on Windows 10/11 (x64).
+          Unlocks wired-only **DualSense (`054C:0CE6`) & DualSense Edge (`054C:0DF2`)** features (**48 kHz HD Haptics**, **Adaptive Triggers**, **3.5mm Headset Audio & Wireless Microphone**, and **Controller Speaker**) wirelessly over Bluetooth on Windows 10/11 (x64).
 
-          ### Highlights
-          - **Automatic First-Launch Driver Setup** — Detects missing ``usbip-win2`` or ``HidHide`` drivers at startup and installs the official signed upstream releases with one click
-          - **Up to 5 Simultaneous Wireless DualSense Pads** with automatic compact ``0x33`` Bluetooth haptics bandwidth mode (62% less airtime for 3–5 pads) & staggered phase scheduling
-          - **Live Battery ``%`` System Tray Icon**, runtime ETA, idle Bluetooth auto-sleep, and quick ``PS + Options`` (1.5s) power-off
-          - **Lightbar & Player-LED Studio** with hardware LED gamma calibration, Audio/Haptics Reactive mode, Player Slot Colors, firmware-safe symmetrical 5-LED Battery Bar, and **Yield to Game**
-          - **Adaptive Trigger Studio** (``Off``, ``HairTrigger``, ``Rigid``, ``Weapon``, ``Bow``, ``MachineGun`` ``0x27``, ``Vibration`` ``0x26``) with latched native game passthrough & live foreground preview
-          - **Laptop Touchpad-to-Mouse** & **6-Axis Gyro Aiming** (**Right-Stick** mode for all controller games with gravity-aligned yaw & stick anti-deadzone, plus **Mouse** mode for desktop & raw-mouse FPS)
-          - **DualSense Mute Button Modes**: Toggle Windows Mic, Push-to-Talk (Windows Mic), Push-to-Mute, or Push-to-Talk Key (``F13``/``F14``/``V``/``T``/``RightCtrl``)
-          - **Customizable Couch Window Keybinds** (defaults: ``PS + L1`` Alt+Tab, ``PS + R1`` Win+D Desktop, ``PS + Square`` hold 1s Alt+F4, ``PS + Circle`` Esc, ``PS + Triangle`` Win+Tab, plus bindable Toggle Gyro/Trackpad Mouse)
-          - **Live Diagnostics Bench** with raw vs. shaped stick deadzone/curve graphs, trigger test bench, 2-finger touchpad XY, and Driver Health checker
+          ### What's New Since v2.4.1
+          - **Stick Calibration & Circularity Studio** — Live 60 FPS 72-sector Circularity Error `%` tester, Guided 5-Point Multi-Directional Center Calibration, 360° Outer Range Calibration, Fine-Tune & Radial Circularity Clamp, plus **Wired USB Hardware NVS Calibration** (with DualSense Edge flash write-protection guard)
+          - **3.5mm Headset Audio & Headphones-Only Mode** — Proper headphone volume, TRS vs. TRRS headset mic routing, Windows UAC1 playback volume/mute scaling (channels 0–1 only, never touching HD haptics), **Headphones-Only Mode** (no speaker sound leak when unplugged), and **Auto / Manual Speaker Gain (1–7)**
+          - **Global Adaptive Trigger Strength Slider (0–100%)** — Cleanly scales all native game adaptive trigger force via hardware output byte 36
+          - **DualSense Edge Power-User Support** — **Edge Profile-Switch Lock (`Fn + Face`)**, bindable **Back Paddles (`L4`/`R4`)** & **`FnL`/`FnR`** for custom PC keybinds and **Push-to-Talk**, plus authentic `bcdDevice` and IMU Feature `0x05` bounds checks
+          - **Hardware Firmware & Revision Info in Diagnostics** — Decodes Sony Feature `0x20` (`BDM-010..060X` / `DualSense Edge`, build date/time, firmware & update version) directly in Diagnostics
+
+          ### Core Features
+          - **Automatic First-Launch Driver Setup** — Detects missing `usbip-win2` or `HidHide` drivers at startup and installs the official signed upstream releases with one click
+          - **Up to 5 Simultaneous Wireless DualSense Pads** with automatic compact `0x33` Bluetooth haptics bandwidth mode & staggered phase scheduling
+          - **Wireless DualSense Microphone**, Live Bluetooth Latency (`ms` / jitter) Meter, Live Battery `%` System Tray Icon, idle Bluetooth auto-sleep, and quick `PS + Options` (1.5s) power-off
+          - **Lightbar & Player-LED Studio**, **Adaptive Trigger Studio**, **Laptop Touchpad-to-Mouse**, **6-Axis Gyro Aiming** (Right-Stick & Mouse modes), **Customizable Couch Keybinds**, and optional **XInput Fallback (ViGEmBus)** & **Audio-to-Haptics**
 
           ### Download & Quick Start
-          1. Download and extract **``NovaSense-$tag-win-x64.zip``** (~1 MB).
-          2. On a brand-new PC, launch **``NovaSense.exe``** (it offers to auto-install missing drivers on first launch), or run **``setup-drivers.ps1``** once to install ``usbip-win2``, ``HidHide``, and ``.NET 8 Desktop Runtime``.
-          3. Restart Windows once after installing drivers, pair your DualSense over Bluetooth, launch **``NovaSense.exe``**, and press the PS button!
-          "@
+          1. Download and extract **`NovaSense-__TAG__-win-x64.zip`** (~1 MB).
+          2. On a brand-new PC, launch **`NovaSense.exe`** (it offers to auto-install missing drivers on first launch), or run **`setup-drivers.ps1`** once to install `usbip-win2`, `HidHide`, and `.NET 8 Desktop Runtime`.
+          3. Restart Windows once after installing drivers, pair your DualSense over Bluetooth, launch **`NovaSense.exe`**, and press the PS button!
+          '@).Replace('__TAG__', $tag)
+          }
 
           $notesFile = "release/RELEASE_NOTES.md"
           Set-Content -Path $notesFile -Value $notes -Encoding utf8
